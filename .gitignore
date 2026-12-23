@@ -1,0 +1,23 @@
+# Build output
+/target/
+*.exe
+*.pdb
+
+# Runtime data (today's traffic, position, history)
+/taskbar-gauge.txt
+/taskbar-gauge-history*.csv
+*.tmp
+
+# Local settings and secrets
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
+.claude/worktrees/
+
+# Editors and operating system
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini

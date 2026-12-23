@@ -1,0 +1,21 @@
+# Changelog
+
+All notable changes are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version numbers
+follow [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+
+- Upload, download and today's total traffic shown directly in the taskbar, with
+  a transparent background and text that matches a light or dark taskbar. Only physical
+  network adapters are counted, so VPN traffic is not counted twice.
+- CPU and RAM load as bars with percentages. They can be hidden in the context menu.
+- Statistics window with the traffic per day and month, back to the oldest record, and
+  the speed of the last five minutes.
+- The traffic of each finished day is kept in `taskbar-gauge-history.csv`. A file with
+  unreadable lines is kept as a backup before a new one is written.
+- Drag the display sideways with the left mouse button; the position is saved.
+- Context menu with the version, today's upload and download, statistics, autostart and
+  quit.
