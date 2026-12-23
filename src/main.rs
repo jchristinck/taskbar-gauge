@@ -8,6 +8,7 @@
 
 mod autostart;
 mod chart;
+mod files;
 mod history;
 mod load;
 mod meter;
@@ -84,6 +85,7 @@ impl App {
         let (up, down) = self.meter.read();
         self.store.add(up, down);
         let speed = Speed { up: up as f64 / seconds, down: down as f64 / seconds };
+        self.store.add_speed(speed, seconds);
         self.samples.push(speed, seconds);
         let cpu = self.cpu.read();
         self.ticks += 1;
@@ -107,7 +109,11 @@ impl App {
         if let Some(widget) = &mut self.widget {
             widget.render(speed, [cpu, load::memory()], &self.store);
             let month = self.store.last_months(0, 1)[0].traffic.unwrap_or_default();
-            let mut text = format!("{}\nThis month: {}", today_text(&self.store), widget::size(month.total()));
+            let (peak, unit) = (self.store.peak, self.store.unit);
+            let mut text = format!(
+                "{}\nPeak today: ↑ {}   ↓ {}\nThis month: {}",
+                today_text(&self.store), unit.format(peak.up), unit.format(peak.down), widget::size(month.total()),
+            );
             if let Some(warning) = save_warning(&self.store) {
                 text += &format!("\n{warning}");
             }

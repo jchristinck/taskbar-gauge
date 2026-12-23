@@ -5,6 +5,7 @@
 
 # Runtime data (today's traffic, position, history)
 /taskbar-gauge.txt
+/taskbar-gauge-backup-*.txt
 /taskbar-gauge-history*.csv
 *.tmp
 

@@ -6,6 +6,16 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- The tooltip shows today's highest upload and download speed.
+
+### Fixed
+
+- Today's traffic, the position and the settings are no longer overwritten if their file
+  cannot be read at the start. Reading is repeated for a moment, then the original is kept
+  as a backup.
+
 ## [0.3.0] - 2026-12-23
 
 ### Added

@@ -15,7 +15,8 @@ byte counters and the load figures of Windows once per second.
 
 - **Click:** open the statistics.
 - **Drag with the left mouse button:** move the display sideways.
-- **Point at the display:** today's upload and download and the total of this month.
+- **Point at the display:** today's upload and download, today's highest speeds and
+  the total of this month.
 - **Right-click:** version, today's upload and download, "Statistics", "Show CPU
   and RAM", "Show speed in Mbit/s", "Start with Windows", "Quit".
 - **Statistics:** traffic of the last 14 days and the last 12 months. A dash means
@@ -78,7 +79,10 @@ in `target\debug`.
 
 - `taskbar-gauge.txt` next to the EXE: date, upload and download in bytes, distance
   to the notification area in pixels, whether CPU and RAM are shown (1 or 0), whether
-  speeds are shown in Mbit/s (1 or 0). Saved every minute, after changes and on exit.
+  speeds are shown in Mbit/s (1 or 0), today's highest upload and download speed in bytes
+  per second. Saved every minute, after changes and on exit. If the file cannot be read at
+  the start, counting begins at 0 and the original is kept as
+  `taskbar-gauge-backup-1.txt`.
 - `taskbar-gauge-history.csv` next to the EXE: one line per finished day with upload and
   download in bytes. Written when the day changes. If the file contains lines the
   program cannot read, for example after saving it in a spreadsheet, the original is kept
@@ -102,6 +106,7 @@ in `target\debug`.
 | `src/load.rs` | CPU and memory load |
 | `src/widget.rs` | Window in the taskbar, drawing |
 | `src/tooltip.rs` | Tooltip of the display |
+| `src/files.rs` | Reads and replaces files safely, keeps backups |
 | `src/store.rs` | Saves today's traffic and the settings |
 | `src/history.rs` | Traffic of past days, totals per day and month |
 | `src/statistics.rs` | Statistics window |

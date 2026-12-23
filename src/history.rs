@@ -2,12 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs;
-use std::io::ErrorKind;
 use std::ops::AddAssign;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use windows::Win32::System::SystemInformation::GetLocalTime;
+
+use crate::files::{keep_as_backup, read_file, replace_file};
 
 const HEADER: &str = "Date;Upload;Download";
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -145,9 +145,9 @@ pub fn average(rows: &[Row]) -> Option<Traffic> {
 impl History {
     /// Unreadable lines are skipped.
     pub fn load(path: &Path) -> Self {
-        match fs::read_to_string(path) {
+        match read_file(path) {
             Ok(text) => Self::parse(&text),
-            Err(error) => Self { damaged: error.kind() != ErrorKind::NotFound, ..Self::default() },
+            Err(_) => Self { damaged: true, ..Self::default() },
         }
     }
 
@@ -178,12 +178,12 @@ impl History {
             return true;
         }
         if self.damaged {
-            if fs::rename(path, unused_backup_path(path)).is_err() {
+            if !keep_as_backup(path) {
                 return false;
             }
             self.damaged = false;
         }
-        self.changed = !crate::store::replace_file(path, &self.to_csv());
+        self.changed = !replace_file(path, &self.to_csv());
         !self.changed
     }
 
@@ -270,17 +270,10 @@ fn parse_line(line: &str) -> Option<(Date, Traffic)> {
     Some((date, Traffic { up: parts.next()?.parse().ok()?, down: parts.next()?.parse().ok()? }))
 }
 
-/// First free name like `taskbar-gauge-history-backup-1.csv`
-fn unused_backup_path(path: &Path) -> PathBuf {
-    let name = path.file_stem().unwrap_or_default().to_string_lossy();
-    (1..)
-        .map(|number| path.with_file_name(format!("{name}-backup-{number}.csv")))
-        .find(|backup| !backup.exists())
-        .unwrap()
-}
-
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     fn date(text: &str) -> Date {
