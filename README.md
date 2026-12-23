@@ -8,13 +8,12 @@ Written in Rust.
 
 ![Statistics window](docs/statistics.png)
 
-The pictures show random data.
-
 The program opens no network connection and needs no admin rights. It reads the
 byte counters and the load figures of Windows once per second.
 
 ## Usage
 
+- **Click:** open the statistics.
 - **Drag with the left mouse button:** move the display sideways.
 - **Point at the display:** today's upload and download and the total of this month.
 - **Right-click:** version, today's upload and download, "Statistics", "Show CPU
@@ -39,8 +38,8 @@ Tested on Windows 11 (64-bit) with the taskbar at the bottom. Other Windows vers
 taskbar positions are untested.
 
 Put the EXE into a folder you can write to, not into `C:\Program Files`: it keeps its data
-next to itself. If that fails, the display still works, but today's traffic, the history
-and the position are lost on exit, without a message.
+next to itself. If that fails, the display still works, but whatever could not be saved is
+lost on exit. The tooltip and the context menu then name the file that cannot be written.
 
 ## Building
 

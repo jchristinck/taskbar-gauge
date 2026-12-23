@@ -43,6 +43,15 @@ const MENU_UNIT: usize = 5;
 /// Development builds run alongside the installed display.
 const INSTANCE_NAME: PCWSTR = if cfg!(debug_assertions) { w!("TaskbarGaugeDevelopment") } else { w!("TaskbarGauge") };
 
+/// Left mouse button held down on the display
+struct Press {
+    start: POINT,
+    /// Offset of the display at the start
+    offset: i32,
+    /// The mouse has moved far enough to be a drag instead of a click.
+    dragging: bool,
+}
+
 struct App {
     /// Invisible window for the timer and the menu. It survives a restart of Explorer.
     controller: HWND,
@@ -53,8 +62,7 @@ struct App {
     last_tick: Instant,
     ticks: u32,
     widget: Option<Widget>,
-    /// Mouse position and offset at the start of a drag
-    drag: Option<(i32, i32)>,
+    press: Option<Press>,
     /// The statistics window while it is open
     statistics: Option<View>,
 }
@@ -99,7 +107,11 @@ impl App {
         if let Some(widget) = &mut self.widget {
             widget.render(speed, [cpu, load::memory()], &self.store);
             let month = self.store.last_months(0, 1)[0].traffic.unwrap_or_default();
-            widget.set_tooltip(format!("{}\nThis month: {}", today_text(&self.store), widget::size(month.total())));
+            let mut text = format!("{}\nThis month: {}", today_text(&self.store), widget::size(month.total()));
+            if let Some(warning) = save_warning(&self.store) {
+                text += &format!("\n{warning}");
+            }
+            widget.set_tooltip(text);
         }
     }
 }
@@ -141,7 +153,7 @@ fn main() -> Result<()> {
             last_tick: Instant::now(),
             ticks: 0,
             widget: None,
-            drag: None,
+            press: None,
             statistics: None,
         };
         APP.with(|cell| *cell.borrow_mut() = Some(app));
@@ -176,30 +188,41 @@ extern "system" fn controller_proc(window: HWND, message: u32, wparam: WPARAM, l
     LRESULT(0)
 }
 
-/// Left mouse button: drag sideways. Right mouse button: menu.
+/// Left mouse button: click for the statistics, drag sideways. Right mouse button: menu.
 extern "system" fn widget_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
         WM_LBUTTONDOWN => {
-            with_app(|app| app.drag = Some((cursor().x, app.store.offset)));
+            with_app(|app| app.press = Some(Press { start: cursor(), offset: app.store.offset, dragging: false }));
             unsafe { SetCapture(window) };
         }
         WM_MOUSEMOVE => {
             with_app(|app| {
-                if let (Some((start, offset)), Some(widget)) = (app.drag, &app.widget) {
-                    app.store.offset = (offset + start - cursor().x).max(0);
-                    widget.place(&app.store);
+                if let (Some(press), Some(widget)) = (&mut app.press, &app.widget) {
+                    let now = cursor();
+                    press.dragging |= is_drag(press.start, now);
+                    if press.dragging {
+                        app.store.offset = (press.offset + press.start.x - now.x).max(0);
+                        widget.place(&app.store);
+                    }
                 }
             });
         }
         WM_LBUTTONUP => {
-            with_app(|app| {
-                app.drag = None;
-                app.store.save();
+            let press = with_app(|app| {
+                let press = app.press.take();
+                if press.as_ref().is_some_and(|press| press.dragging) {
+                    app.store.save();
+                }
+                press
             });
             let _ = unsafe { ReleaseCapture() };
+            // The state is no longer borrowed here, the new window needs it.
+            if press.flatten().is_some_and(|press| !press.dragging) {
+                let _ = statistics::open();
+            }
         }
         WM_CAPTURECHANGED => {
-            with_app(|app| app.drag = None);
+            with_app(|app| app.press = None);
         }
         WM_RBUTTONUP => show_menu(),
         WM_NOTIFY if tooltip::place_above(window, lparam) => return LRESULT(1),
@@ -208,14 +231,26 @@ extern "system" fn widget_proc(window: HWND, message: u32, wparam: WPARAM, lpara
     LRESULT(0)
 }
 
+/// Small movements still count as a click, with the tolerance set in Windows.
+fn is_drag(start: POINT, now: POINT) -> bool {
+    let (x, y) = unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
+    (now.x - start.x).abs() > x || (now.y - start.y).abs() > y
+}
+
+/// Shown until saving works again
+fn save_warning(store: &Store) -> Option<String> {
+    store.unsaved.as_ref().map(|file| format!("Not saved: cannot write {file}"))
+}
+
 fn today_text(store: &Store) -> String {
     format!("Today: ↑ {}   ↓ {}", widget::size(store.today.up), widget::size(store.today.down))
 }
 
 fn show_menu() {
-    let Some((controller, today, show_load, unit)) =
-        with_app(|app| (app.controller, today_text(&app.store), app.store.show_load, app.store.unit))
-    else {
+    let Some((controller, today, warning, show_load, unit)) = with_app(|app| {
+        let store = &app.store;
+        (app.controller, today_text(store), save_warning(store), store.show_load, store.unit)
+    }) else {
         return;
     };
     // The state is no longer borrowed here, so the display keeps updating while the menu is open.
@@ -226,6 +261,9 @@ fn show_menu() {
         let version = HSTRING::from(concat!("TaskbarGauge ", env!("CARGO_PKG_VERSION")));
         let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &version);
         let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &HSTRING::from(today));
+        if let Some(warning) = warning {
+            let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &HSTRING::from(warning));
+        }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, MENU_STATISTICS, w!("Statistics"));
         let _ = AppendMenuW(menu, MF_STRING | check(show_load), MENU_LOAD, w!("Show CPU and RAM"));

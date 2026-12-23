@@ -16,6 +16,8 @@ pub struct Store {
     /// Whether the display shows the bars for CPU and RAM
     pub show_load: bool,
     pub unit: SpeedUnit,
+    /// Name of the file that could not be written at the last attempt
+    pub unsaved: Option<String>,
     history: History,
 }
 
@@ -35,6 +37,7 @@ impl Store {
             offset: i32::try_from(number(3)).unwrap_or(0),
             show_load: parts.get(4) != Some(&"0"),
             unit: if parts.get(5) == Some(&"1") { SpeedUnit::Megabits } else { SpeedUnit::Megabytes },
+            unsaved: None,
             history,
         };
         store.change_day(today);
@@ -77,10 +80,19 @@ impl Store {
     }
 
     pub fn save(&mut self) {
+        self.save_to(&state_path(), &history_path());
+    }
+
+    fn save_to(&mut self, state: &Path, history: &Path) {
         // Save the history first: until then the finished day is still in the old state file.
-        if self.history.save(&history_path()) {
-            replace_file(&state_path(), &self.to_line());
-        }
+        let failed = if !self.history.save(history) {
+            Some(history)
+        } else if !replace_file(state, &self.to_line()) {
+            Some(state)
+        } else {
+            None
+        };
+        self.unsaved = failed.map(|path| path.file_name().unwrap_or_default().to_string_lossy().into_owned());
     }
 
     fn to_line(&self) -> String {
@@ -138,6 +150,25 @@ mod tests {
         // Clock set back: continue counting on the known day
         store.change_day(date("2026-01-03"));
         assert_eq!(store.today, Traffic { up: 1, down: 2 });
+    }
+
+    #[test]
+    fn failed_saving_is_reported_until_it_works() {
+        let folder = std::env::temp_dir().join(format!("taskbar-gauge-save-test-{}", std::process::id()));
+        let (state, history) = (folder.join("state.txt"), folder.join("history.csv"));
+        let mut store = parse("2026-01-02;5;7;30", "2026-01-02");
+        store.save_to(&state, &history); // the folder does not exist yet
+        assert_eq!(store.unsaved.as_deref(), Some("state.txt"));
+        store.change_day(date("2026-01-03"));
+        store.save_to(&state, &history);
+        assert_eq!(store.unsaved.as_deref(), Some("history.csv"));
+
+        fs::create_dir_all(&folder).unwrap();
+        store.save_to(&state, &history);
+        assert_eq!(store.unsaved, None);
+        assert_eq!(fs::read_to_string(&state).unwrap(), "2026-01-03;0;0;30;1;0");
+        assert!(fs::read_to_string(&history).unwrap().contains("2026-01-02;5;7"));
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

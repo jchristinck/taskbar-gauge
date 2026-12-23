@@ -6,6 +6,12 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- A click on the display opens the statistics.
+- The tooltip and the context menu say when the data cannot be saved, and which file is
+  affected.
+
 ## [0.2.0] - 2026-12-23
 
 ### Added
