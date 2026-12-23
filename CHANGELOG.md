@@ -6,6 +6,8 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-23
+
 ### Added
 
 - Upload, download and today's total traffic shown directly in the taskbar, with
