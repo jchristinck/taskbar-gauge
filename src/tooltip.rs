@@ -15,6 +15,23 @@ pub struct Tooltip {
     text: String,
 }
 
+/// Moves the tooltip above the display, so it does not cover it. For `WM_NOTIFY`; returns
+/// `false` if the message is a different one or there is no room, then Windows decides.
+pub fn place_above(owner: HWND, message: LPARAM) -> bool {
+    let (mut tip, mut display) = (RECT::default(), RECT::default());
+    unsafe {
+        let header = &*(message.0 as *const NMHDR);
+        if header.code != TTN_SHOW
+            || GetWindowRect(header.hwndFrom, &mut tip).is_err()
+            || GetWindowRect(owner, &mut display).is_err()
+        {
+            return false;
+        }
+        let y = display.top - (tip.bottom - tip.top) - 4;
+        y >= 0 && SetWindowPos(header.hwndFrom, None, tip.left, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE).is_ok()
+    }
+}
+
 impl Tooltip {
     /// Windows destroys the tooltip together with `owner`.
     pub fn new(owner: HWND) -> Result<Self> {

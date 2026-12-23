@@ -202,6 +202,7 @@ extern "system" fn widget_proc(window: HWND, message: u32, wparam: WPARAM, lpara
             with_app(|app| app.drag = None);
         }
         WM_RBUTTONUP => show_menu(),
+        WM_NOTIFY if tooltip::place_above(window, lparam) => return LRESULT(1),
         _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
     }
     LRESULT(0)
