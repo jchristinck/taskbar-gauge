@@ -10,10 +10,10 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, Error, PCWSTR, Result, w};
 
 use crate::chart::{self, SAMPLES, Samples};
-use crate::history::Row;
+use crate::history::{self, Comparison, Row, Traffic};
 use crate::store::Store;
-use crate::widget::{size, speed, uses_light_theme};
-use crate::with_app;
+use crate::widget::{SpeedUnit, size, uses_light_theme};
+use crate::{App, with_app};
 
 const CLASS: PCWSTR = w!("TaskbarGaugeStatistics");
 const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_OVERLAPPED.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0);
@@ -28,19 +28,21 @@ const LABEL_WIDTH: i32 = 104;
 const BAR_WIDTH: i32 = 120;
 const VALUE_WIDTH: i32 = 82;
 const PANEL_WIDTH: i32 = LABEL_WIDTH + BAR_WIDTH + 3 * VALUE_WIDTH;
-const ROW_HEIGHT: i32 = 24;
+const ROW_HEIGHT: i32 = 22;
 const BAR_HEIGHT: i32 = 10;
 const HEAD_HEIGHT: i32 = 60; // title and column headers
 const WIDTH: i32 = 2 * MARGIN + 2 * PANEL_WIDTH + PANEL_GAP;
 const MONTHS_LEFT: i32 = MARGIN + PANEL_WIDTH + PANEL_GAP;
 const ROWS_TOP: i32 = MARGIN + HEAD_HEIGHT;
-const SPEED_TOP: i32 = ROWS_TOP + DAYS as i32 * ROW_HEIGHT + 20;
-const CHART_TOP: i32 = SPEED_TOP + 36;
+const SUMMARY_GAP: i32 = 6; // between the rows and their total
+const LAST_ROW: i32 = DAYS as i32 + 1; // after the days: total and average
+const SPEED_TOP: i32 = ROWS_TOP + (LAST_ROW + 1) * ROW_HEIGHT + SUMMARY_GAP + 14;
+const CHART_TOP: i32 = SPEED_TOP + 32;
 const CHART_HEIGHT: i32 = 80;
 const SAMPLE_WIDTH: i32 = 3;
 const CHART_WIDTH: i32 = SAMPLES as i32 * SAMPLE_WIDTH; // the rest of the width is for the axis labels
-const HINT_TOP: i32 = CHART_TOP + CHART_HEIGHT + ROW_HEIGHT + 8;
-const HEIGHT: i32 = HINT_TOP + ROW_HEIGHT + 12;
+const HINT_TOP: i32 = CHART_TOP + CHART_HEIGHT + ROW_HEIGHT + 6;
+const HEIGHT: i32 = HINT_TOP + ROW_HEIGHT + 10;
 
 /// The open window and how far each table is scrolled back in time
 pub struct View {
@@ -108,11 +110,9 @@ pub fn open() -> Result<()> {
             return Ok(());
         }
         let dpi = GetDpiForSystem();
-        let mut frame = RECT { right: WIDTH * dpi as i32 / 96, bottom: HEIGHT * dpi as i32 / 96, ..Default::default() };
-        AdjustWindowRectExForDpi(&mut frame, STYLE, false, WINDOW_EX_STYLE(0), dpi)?;
-        let (width, height) = (frame.right - frame.left, frame.bottom - frame.top);
         let mut area = RECT::default();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, Some((&raw mut area).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0))?;
+        let (width, height) = window_size(dpi, &area)?;
         let (x, y) = ((area.right - width - 12).max(area.left), (area.bottom - height - 12).max(area.top));
 
         let window = CreateWindowExW(
@@ -129,22 +129,46 @@ pub fn open() -> Result<()> {
     Ok(())
 }
 
+/// Size of the window including its frame. If it does not fit into `area` (the screen without
+/// the taskbar), everything is drawn smaller.
+fn window_size(dpi: u32, area: &RECT) -> Result<(i32, i32)> {
+    let mut frame = RECT::default();
+    unsafe { AdjustWindowRectExForDpi(&mut frame, STYLE, false, WINDOW_EX_STYLE(0), dpi)? };
+    let (frame_width, frame_height) = (frame.right - frame.left, frame.bottom - frame.top);
+    let scale = scale_for(area.right - area.left - frame_width, area.bottom - area.top - frame_height, dpi);
+    Ok((WIDTH * scale / 96 + frame_width, HEIGHT * scale / 96 + frame_height))
+}
+
+/// Largest scale (96 is 100 %) at which the content fits into the given size, at most `dpi`
+fn scale_for(width: i32, height: i32, dpi: u32) -> i32 {
+    // Inverse of `needed * scale / 96`, which is rounded down
+    let fitting = |available: i32, needed: i32| ((available + 1) * 96 - 1) / needed;
+    fitting(width, WIDTH).min(fitting(height, HEIGHT)).clamp(1, dpi.max(1) as i32)
+}
+
+/// Scale of the window's content, see `window_size`
+fn scale(window: HWND) -> i32 {
+    let mut area = RECT::default();
+    unsafe {
+        let _ = GetClientRect(window, &mut area);
+        scale_for(area.right, area.bottom, GetDpiForWindow(window))
+    }
+}
+
 extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
         match message {
             WM_PAINT => {
                 let tables = with_view(|view, store| {
-                    let days = store.last_days(view.days_back, DAYS);
-                    let months = store.last_months(view.months_back, MONTHS);
                     [
-                        (title(view.days_back, "Last 14 days", &days), days),
-                        (title(view.months_back, "Last 12 months", &months), months),
+                        Table::new(view.days_back, "Last 14 days", "Average per day", store.last_days(view.days_back, DAYS)),
+                        Table::new(view.months_back, "Last 12 months", "Average per month", store.last_months(view.months_back, MONTHS)),
                     ]
                 });
                 let mut paint = PAINTSTRUCT::default();
                 let screen = BeginPaint(window, &mut paint);
                 if let Some(tables) = tables {
-                    with_app(|app| draw_buffered(window, screen, &tables, &app.samples));
+                    with_app(|app| draw_buffered(window, screen, &tables, app));
                 }
                 let _ = EndPaint(window, &paint);
             }
@@ -194,7 +218,10 @@ extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lpara
             }
             WM_DPICHANGED => {
                 let frame = *(lparam.0 as *const RECT);
-                let (width, height) = (frame.right - frame.left, frame.bottom - frame.top);
+                let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let _ = GetMonitorInfoW(MonitorFromRect(&frame, MONITOR_DEFAULTTONEAREST), &mut monitor);
+                let (width, height) = window_size(wparam.0 as u32 & 0xFFFF, &monitor.rcWork)
+                    .unwrap_or((frame.right - frame.left, frame.bottom - frame.top));
                 let _ = SetWindowPos(window, None, frame.left, frame.top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
                 let _ = InvalidateRect(Some(window), None, false);
             }
@@ -217,7 +244,7 @@ fn mouse(window: HWND) -> (i32, i32) {
     unsafe {
         let _ = GetCursorPos(&mut point);
         let _ = ScreenToClient(window, &mut point);
-        let scale = (GetDpiForWindow(window) as i32).max(1);
+        let scale = scale(window);
         (point.x * 96 / scale, point.y * 96 / scale)
     }
 }
@@ -251,8 +278,35 @@ fn title(position: i64, name: &str, rows: &[Row]) -> String {
     }
 }
 
+struct Table {
+    title: String,
+    rows: Vec<Row>,
+    average_label: &'static str,
+    average: Option<Traffic>,
+}
+
+impl Table {
+    /// `position`: how far the table is scrolled back
+    fn new(position: i64, name: &str, average_label: &'static str, rows: Vec<Row>) -> Self {
+        // The current day or month is not complete, it would lower the average.
+        let average = history::average(&rows[usize::from(position == 0)..]);
+        Self { title: title(position, name, &rows), rows, average_label, average }
+    }
+}
+
+/// Difference in percent, for example "+12%"
+fn change(current: u64, previous: u64) -> String {
+    if previous == 0 {
+        return "–".to_string();
+    }
+    match ((current as f64 / previous as f64 - 1.0) * 100.0).round() as i64 {
+        0 => "0%".to_string(),
+        percent => format!("{percent:+}%"),
+    }
+}
+
 /// Draws into an off-screen bitmap first, so the refresh every second does not flicker.
-unsafe fn draw_buffered(window: HWND, screen: HDC, [days, months]: &[(String, Vec<Row>); 2], samples: &Samples) {
+unsafe fn draw_buffered(window: HWND, screen: HDC, [days, months]: &[Table; 2], app: &App) {
     unsafe {
         let mut area = RECT::default();
         if GetClientRect(window, &mut area).is_err() {
@@ -261,16 +315,21 @@ unsafe fn draw_buffered(window: HWND, screen: HDC, [days, months]: &[(String, Ve
         let dc = CreateCompatibleDC(Some(screen));
         let bitmap = CreateCompatibleBitmap(screen, area.right, area.bottom);
         let old_bitmap = SelectObject(dc, bitmap.into());
-        let scale = GetDpiForWindow(window) as i32;
+        let scale = scale(window);
         let colors = if uses_light_theme(w!("AppsUseLightTheme")) { &LIGHT } else { &DARK };
         let canvas = Canvas { dc, scale, colors, text: font(scale, 13, w!("Segoe UI")), title: font(scale, 16, w!("Segoe UI Semibold")) };
         let old_font = SelectObject(dc, canvas.text.into());
         SetBkMode(dc, TRANSPARENT);
 
-        canvas.fill(0, 0, WIDTH + 1, HEIGHT + 1, colors.background);
-        canvas.panel(MARGIN, &days.0, &days.1);
-        canvas.panel(MONTHS_LEFT, &months.0, &months.1);
-        canvas.speeds(samples, second_at(mouse(window)));
+        let brush = CreateSolidBrush(colorref(colors.background));
+        FillRect(dc, &area, brush);
+        let _ = DeleteObject(brush.into());
+        canvas.panel(MARGIN, days);
+        canvas.panel(MONTHS_LEFT, months);
+        if let Some(comparison) = app.store.month_comparison() {
+            canvas.comparison(&comparison);
+        }
+        canvas.speeds(&app.samples, app.store.unit, second_at(mouse(window)));
         let hint = "Scroll to go back in time. Click a month to see its days. Home returns to today.";
         canvas.write(MARGIN, HINT_TOP, WIDTH - 2 * MARGIN, hint, colors.muted, DT_LEFT);
         let _ = BitBlt(screen, 0, 0, area.right, area.bottom, Some(dc), 0, 0, SRCCOPY);
@@ -303,13 +362,12 @@ struct Canvas {
 }
 
 impl Canvas {
-    unsafe fn panel(&self, x: i32, title: &str, rows: &[Row]) {
-        let colors = self.colors;
-        let values = x + LABEL_WIDTH + BAR_WIDTH;
-        let column = |index: i32| values + index * VALUE_WIDTH;
+    unsafe fn panel(&self, x: i32, table: &Table) {
+        let (colors, rows) = (self.colors, &table.rows);
+        let column = |index| value_column(x, index);
         unsafe {
             SelectObject(self.dc, self.title.into());
-            self.write(x, MARGIN - 4, PANEL_WIDTH, title, colors.text, DT_LEFT);
+            self.write(x, MARGIN - 4, PANEL_WIDTH, &table.title, colors.text, DT_LEFT);
             SelectObject(self.dc, self.text.into());
 
             // The column headers double as the legend of the bars.
@@ -334,31 +392,61 @@ impl Canvas {
                 let gap = if down > 0 && up > 0 { 2 } else { 0 };
                 self.fill(x + LABEL_WIDTH, top, down, BAR_HEIGHT, colors.down);
                 self.fill(x + LABEL_WIDTH + down + gap, top, up, BAR_HEIGHT, colors.up);
-                self.write(column(0), y, VALUE_WIDTH, &size(traffic.down), colors.text, DT_RIGHT);
-                self.write(column(1), y, VALUE_WIDTH, &size(traffic.up), colors.text, DT_RIGHT);
-                self.write(column(2), y, VALUE_WIDTH, &size(traffic.total()), colors.text, DT_RIGHT);
+                self.values(x, y, Some(traffic));
+            }
+
+            let end = ROWS_TOP + rows.len() as i32 * ROW_HEIGHT + SUMMARY_GAP;
+            self.fill(x, end - SUMMARY_GAP / 2, PANEL_WIDTH, 1, colors.line);
+            for (index, (label, traffic)) in [("Total", history::total(rows)), (table.average_label, table.average)].into_iter().enumerate() {
+                let y = end + index as i32 * ROW_HEIGHT;
+                self.write(x, y, LABEL_WIDTH + BAR_WIDTH, label, colors.muted, DT_LEFT);
+                self.values(x, y, traffic);
+            }
+        }
+    }
+
+    unsafe fn values(&self, x: i32, y: i32, traffic: Option<Traffic>) {
+        let values = traffic.map(|traffic| [traffic.down, traffic.up, traffic.total()]);
+        for index in 0..3 {
+            let text = values.map_or("–".to_string(), |values| size(values[index]));
+            unsafe { self.write(value_column(x, index as i32), y, VALUE_WIDTH, &text, self.colors.text, DT_RIGHT) };
+        }
+    }
+
+    /// Below the months, level with the last row of the days
+    unsafe fn comparison(&self, Comparison { label, current, previous }: &Comparison) {
+        let y = ROWS_TOP + LAST_ROW * ROW_HEIGHT + SUMMARY_GAP;
+        let changes = [(current.down, previous.down), (current.up, previous.up), (current.total(), previous.total())];
+        unsafe {
+            self.write(MONTHS_LEFT, y, LABEL_WIDTH + BAR_WIDTH, label, self.colors.muted, DT_LEFT);
+            for (index, (current, previous)) in changes.into_iter().enumerate() {
+                let x = value_column(MONTHS_LEFT, index as i32);
+                self.write(x, y, VALUE_WIDTH, &change(current, previous), self.colors.text, DT_RIGHT);
             }
         }
     }
 
     /// Stacked columns, the newest on the right. `second`: the sample under the mouse
-    unsafe fn speeds(&self, samples: &Samples, second: Option<usize>) {
+    unsafe fn speeds(&self, samples: &Samples, unit: SpeedUnit, second: Option<usize>) {
         let colors = self.colors;
         let (right, bottom) = (MARGIN + CHART_WIDTH, CHART_TOP + CHART_HEIGHT);
-        let axis_max = samples.axis_max();
+        let axis_max = samples.axis_max(unit);
         unsafe {
             SelectObject(self.dc, self.title.into());
             self.write(MARGIN, SPEED_TOP, PANEL_WIDTH, "Speed", colors.text, DT_LEFT);
             SelectObject(self.dc, self.text.into());
             if let Some((second, sample)) = second.and_then(|second| Some((second, samples.get(second)?))) {
-                let values = format!("{second} s ago: ↓ {}   ↑ {}", speed(sample.down), speed(sample.up));
+                let values = match sample {
+                    Some(speed) => format!("{second} s ago: ↓ {}   ↑ {}", unit.format(speed.down), unit.format(speed.up)),
+                    None => format!("{second} s ago: no data"),
+                };
                 self.write(right - 400, SPEED_TOP, 400, &values, colors.text, DT_RIGHT);
             }
 
             for (share, value) in [(0, axis_max), (1, axis_max / 2.0), (2, 0.0)] {
                 let y = CHART_TOP + share * CHART_HEIGHT / 2;
                 self.fill(MARGIN, y, CHART_WIDTH, 1, colors.line);
-                let label = if share == 2 { "0".to_string() } else { format!("{} MB/s", (value * 100.0).round() / 100.0) };
+                let label = if share == 2 { "0".to_string() } else { format!("{} {}", (value * 100.0).round() / 100.0, unit.name()) };
                 self.write(right + 8, y - ROW_HEIGHT / 2, WIDTH - MARGIN - right - 8, &label, colors.muted, DT_LEFT);
             }
             for (index, sample) in samples.iter().enumerate() {
@@ -366,8 +454,12 @@ impl Canvas {
                 if second == Some(index) {
                     self.fill(x + 1, CHART_TOP, 1, CHART_HEIGHT, colors.muted);
                 }
-                let down = chart::height(sample.down, axis_max, CHART_HEIGHT);
-                let total = chart::height(sample.down + sample.up, axis_max, CHART_HEIGHT);
+                let Some(speed) = sample else {
+                    self.fill(x, CHART_TOP, SAMPLE_WIDTH, CHART_HEIGHT, colors.line);
+                    continue;
+                };
+                let down = chart::height(unit.convert(speed.down), axis_max, CHART_HEIGHT);
+                let total = chart::height(unit.convert(speed.down + speed.up), axis_max, CHART_HEIGHT);
                 if down > 0 {
                     self.fill(x, bottom - down, SAMPLE_WIDTH, down, colors.down);
                 }
@@ -407,6 +499,11 @@ impl Canvas {
     }
 }
 
+/// Left edge of a column with numbers in the table that starts at `x`
+fn value_column(x: i32, index: i32) -> i32 {
+    x + LABEL_WIDTH + BAR_WIDTH + index * VALUE_WIDTH
+}
+
 /// Lengths of the bar segments. The largest value fills the column except for a margin before the numbers.
 fn bar(down: u64, up: u64, largest: u64) -> (i32, i32) {
     let length = |value: u64| match value {
@@ -432,6 +529,24 @@ mod tests {
         let (down, up) = bar(500, 500, 1000);
         assert_eq!((down, up), (57, 57));
         assert!(down + up + 2 <= BAR_WIDTH);
+    }
+
+    #[test]
+    fn content_shrinks_only_if_the_screen_is_too_small() {
+        for dpi in [96, 120, 144, 168, 192] {
+            let exact = (WIDTH * dpi / 96, HEIGHT * dpi / 96);
+            assert_eq!(scale_for(exact.0, exact.1, dpi as u32), dpi);
+            assert_eq!(scale_for(5000, 5000, dpi as u32), dpi);
+        }
+        // Full HD at 175 % without the taskbar and the title bar
+        let scale = scale_for(1900, 940, 168);
+        assert!(scale < 168 && HEIGHT * scale / 96 <= 940 && HEIGHT * (scale + 1) / 96 > 940);
+    }
+
+    #[test]
+    fn changes_are_given_in_percent() {
+        let texts = [(112, 100), (50, 100), (1000, 1001), (5, 0)].map(|(current, previous)| change(current, previous));
+        assert_eq!(texts, ["+12%", "-50%", "0%", "–"]);
     }
 
     #[test]

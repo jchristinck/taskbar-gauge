@@ -121,6 +121,27 @@ pub struct Row {
     pub traffic: Option<Traffic>,
 }
 
+/// Traffic of this month up to yesterday and of the same days of the month before
+#[derive(Debug, PartialEq)]
+pub struct Comparison {
+    pub label: String,
+    pub current: Traffic,
+    pub previous: Traffic,
+}
+
+pub fn total(rows: &[Row]) -> Option<Traffic> {
+    rows.iter().filter_map(|row| row.traffic).reduce(|mut sum, traffic| {
+        sum += traffic;
+        sum
+    })
+}
+
+/// Average of the periods with records
+pub fn average(rows: &[Row]) -> Option<Traffic> {
+    let count = rows.iter().filter(|row| row.traffic.is_some()).count() as u64;
+    total(rows).map(|sum| Traffic { up: sum.up / count, down: sum.down / count })
+}
+
 impl History {
     /// Unreadable lines are skipped.
     pub fn load(path: &Path) -> Self {
@@ -182,6 +203,30 @@ impl History {
         let oldest = self.days.keys().next().copied().unwrap_or(today).min(today);
         let months = (today.year - oldest.year) * 12 + today.month - oldest.month;
         (today.number() - oldest.number() + 1, months + 1)
+    }
+
+    /// `None` on the first day of a month and if one of the two periods has no records.
+    pub fn month_comparison(&self, today: Date) -> Option<Comparison> {
+        let last = today.day - 1; // today is not complete yet
+        if last == 0 {
+            return None;
+        }
+        let first = Date { day: 1, ..today };
+        let (year, month) = today.month_before(1);
+        let first_before = Date { year, month, day: 1 };
+        let last_before = last.min(first.number() - first_before.number()); // the month before may be shorter
+        let sum = |first: Date, last| {
+            self.days.range(first..=Date { day: last, ..first }).map(|(_, traffic)| *traffic).reduce(|mut sum, traffic| {
+                sum += traffic;
+                sum
+            })
+        };
+        let name = |month: i64| &MONTHS[month as usize - 1][..3];
+        Some(Comparison {
+            label: format!("1–{last} {} vs. 1–{last_before} {}", name(today.month), name(month)),
+            current: sum(first, last)?,
+            previous: sum(first_before, last_before)?,
+        })
     }
 
     /// `count` days going back in time, starting `skip` days before today.
@@ -318,6 +363,27 @@ mod tests {
         assert_eq!(today.days_since_month(0), 0);
         assert_eq!(today.days_since_month(1), 10); // 2025-12-31
         assert_eq!(today.days_since_month(2), 41); // 2025-11-30
+    }
+
+    #[test]
+    fn totals_and_averages_ignore_periods_without_records() {
+        let history = History::parse("2026-01-04;1;10\n2026-01-02;3;20");
+        let rows = history.last_days(date("2026-01-05"), Traffic { up: 100, down: 100 }, 0, 5);
+        assert_eq!(total(&rows), Some(Traffic { up: 104, down: 130 }));
+        assert_eq!(average(&rows[1..]), Some(Traffic { up: 2, down: 15 }));
+        assert_eq!((total(&rows[4..]), average(&rows[4..])), (None, None));
+    }
+
+    #[test]
+    fn months_are_compared_up_to_yesterday() {
+        let history = History::parse("2026-02-01;1;2\n2026-02-28;3;4\n2026-03-01;10;20\n2026-03-29;30;40\n2026-03-30;7;7");
+        let compare = |today| history.month_comparison(date(today));
+        let march = compare("2026-03-30").unwrap();
+        assert_eq!(march.label, "1–29 Mar vs. 1–28 Feb");
+        assert_eq!((march.current, march.previous), (Traffic { up: 40, down: 60 }, Traffic { up: 4, down: 6 }));
+        assert_eq!(compare("2026-03-02").unwrap().previous, Traffic { up: 1, down: 2 });
+        assert_eq!(compare("2026-03-01"), None);
+        assert_eq!(compare("2026-02-28"), None); // nothing recorded in January
     }
 
     #[test]

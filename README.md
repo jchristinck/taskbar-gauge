@@ -4,10 +4,11 @@ A small Windows program that shows upload, download, today's total traffic and t
 and RAM load (bar and percentage) in the taskbar, to the left of the notification area.
 Written in Rust.
 
-```
-↑: 0.38 MB/s   Total traffic:
-↓: 0.04 MB/s      8.56 GB
-```
+![Display in the taskbar](docs/display.png)
+
+![Statistics window](docs/statistics.png)
+
+The pictures show random data.
 
 The program opens no network connection and needs no admin rights. It reads the
 byte counters and the load figures of Windows once per second.
@@ -15,13 +16,18 @@ byte counters and the load figures of Windows once per second.
 ## Usage
 
 - **Drag with the left mouse button:** move the display sideways.
+- **Point at the display:** today's upload and download and the total of this month.
 - **Right-click:** version, today's upload and download, "Statistics", "Show CPU
-  and RAM", "Start with Windows", "Quit".
+  and RAM", "Show speed in Mbit/s", "Start with Windows", "Quit".
 - **Statistics:** traffic of the last 14 days and the last 12 months. A dash means
   nothing was recorded for that period. Older data: mouse wheel (over either table),
   arrow keys, Page Up/Down, or a click on a month. Home returns to today, Esc closes
-  the window. The chart below the tables shows the speed of the last five minutes since
-  the program started; point at it to read single values.
+  the window. The chart below the tables shows the speed of the last five minutes, but
+  not from before the program started; point at it to read single values. A gray area
+  means there is no data, for example during standby.
+- **Averages** only include days or months with records and leave out the current one,
+  because it is not complete yet. The comparison with the previous month covers the same
+  days of both months, up to yesterday.
 
 Autostart remembers the location of the EXE. After moving the file, start the
 EXE at its new location and enable "Start with Windows" there again. Only one
@@ -65,15 +71,15 @@ in `target\debug`.
 - Traffic within the local network counts too.
 - Today's traffic is upload plus download since midnight, but only while the
   program is running.
-- 1 MB is 1024 × 1024 bytes.
+- 1 MB is 1024 × 1024 bytes. 1 Mbit is 1,000,000 bits, as internet providers count.
 - CPU load is the share of time all cores together were busy. Task Manager also
   considers the clock speed, so its number can differ.
 
 ## What is stored
 
 - `taskbar-gauge.txt` next to the EXE: date, upload and download in bytes, distance
-  to the notification area in pixels, whether CPU and RAM are shown (1 or 0). Saved every
-  minute, after changes and on exit.
+  to the notification area in pixels, whether CPU and RAM are shown (1 or 0), whether
+  speeds are shown in Mbit/s (1 or 0). Saved every minute, after changes and on exit.
 - `taskbar-gauge-history.csv` next to the EXE: one line per finished day with upload and
   download in bytes. Written when the day changes. If the file contains lines the
   program cannot read, for example after saving it in a spreadsheet, the original is kept
@@ -96,14 +102,16 @@ in `target\debug`.
 | `src/meter.rs` | Byte counters of the network adapters |
 | `src/load.rs` | CPU and memory load |
 | `src/widget.rs` | Window in the taskbar, drawing |
+| `src/tooltip.rs` | Tooltip of the display |
 | `src/store.rs` | Saves today's traffic and the settings |
 | `src/history.rs` | Traffic of past days, totals per day and month |
 | `src/statistics.rs` | Statistics window |
 | `src/chart.rs` | Speed samples of the last five minutes |
 | `src/autostart.rs` | Autostart entry |
 | `build.rs` | Embeds the manifest and the icon into the EXE |
-| `app.manifest` | Scaling, transparent windows inside the taskbar |
+| `app.manifest` | Scaling, transparent windows inside the taskbar, version of the Windows controls |
 | `assets/taskbar-gauge.ico` | Icon |
+| `docs/` | Pictures for this file |
 
 The only direct dependency is Microsoft's
 [`windows`](https://github.com/microsoft/windows-rs) crate. `Cargo.lock` pins all

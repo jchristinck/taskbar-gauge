@@ -1,10 +1,11 @@
-//! Today's traffic and the position, stored as one line of text: date;up;down;offset;load
+//! Today's traffic and the position, stored as one line of text: date;up;down;offset;load;unit
 //! When the day changes, the finished day moves to the history (history.rs).
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::history::{Date, History, Row, Traffic};
+use crate::history::{Comparison, Date, History, Row, Traffic};
+use crate::widget::SpeedUnit;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Store {
@@ -14,6 +15,7 @@ pub struct Store {
     pub offset: i32,
     /// Whether the display shows the bars for CPU and RAM
     pub show_load: bool,
+    pub unit: SpeedUnit,
     history: History,
 }
 
@@ -32,6 +34,7 @@ impl Store {
             today: Traffic { up: number(1), down: number(2) },
             offset: i32::try_from(number(3)).unwrap_or(0),
             show_load: parts.get(4) != Some(&"0"),
+            unit: if parts.get(5) == Some(&"1") { SpeedUnit::Megabits } else { SpeedUnit::Megabytes },
             history,
         };
         store.change_day(today);
@@ -60,6 +63,10 @@ impl Store {
         self.history.last_months(self.day, self.today, skip, count)
     }
 
+    pub fn month_comparison(&self) -> Option<Comparison> {
+        self.history.month_comparison(self.day)
+    }
+
     /// Number of days and months from the oldest record up to today
     pub fn span(&self) -> (i64, i64) {
         self.history.span(self.day)
@@ -77,7 +84,8 @@ impl Store {
     }
 
     fn to_line(&self) -> String {
-        format!("{};{};{};{};{}", self.day, self.today.up, self.today.down, self.offset, u8::from(self.show_load))
+        let (load, unit) = (u8::from(self.show_load), u8::from(self.unit == SpeedUnit::Megabits));
+        format!("{};{};{};{};{load};{unit}", self.day, self.today.up, self.today.down, self.offset)
     }
 }
 
@@ -111,10 +119,10 @@ mod tests {
     fn saves_and_loads_the_same_day() {
         let store = parse("2026-01-02;5;7;30", "2026-01-02");
         assert_eq!((store.today, store.offset), (Traffic { up: 5, down: 7 }, 30));
-        assert_eq!(store.to_line(), "2026-01-02;5;7;30;1"); // the fifth field is optional
-        let hidden = parse("2026-01-02;5;7;30;0", "2026-01-02");
-        assert!(!hidden.show_load);
-        assert_eq!(hidden.to_line(), "2026-01-02;5;7;30;0");
+        assert_eq!(store.to_line(), "2026-01-02;5;7;30;1;0"); // the last two fields are optional
+        let changed = parse("2026-01-02;5;7;30;0;1", "2026-01-02");
+        assert_eq!((changed.show_load, changed.unit), (false, SpeedUnit::Megabits));
+        assert_eq!(changed.to_line(), "2026-01-02;5;7;30;0;1");
         assert_eq!(store.history, History::default());
     }
 

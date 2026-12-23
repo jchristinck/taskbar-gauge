@@ -9,10 +9,10 @@ use windows::core::{Error, PCWSTR, Result, w};
 
 use crate::chart::Speed;
 use crate::store::Store;
+use crate::tooltip::Tooltip;
 
 // Sizes in pixels at 100 % scaling
-const WIDTH: i32 = 176;
-const SPEED_WIDTH: i32 = 88;
+const TOTAL_WIDTH: i32 = 88;
 const LINE_HEIGHT: i32 = 18;
 const FONT_SIZE: i32 = 13;
 const LOAD_WIDTH: i32 = 130; // CPU and RAM, to the left of the speeds
@@ -28,6 +28,7 @@ const BAR_FILLED: u32 = 0x00E6_E6E6;
 pub struct Widget {
     window: HWND,
     taskbar: HWND,
+    tooltip: Option<Tooltip>,
 }
 
 pub fn find_taskbar() -> Option<HWND> {
@@ -58,7 +59,13 @@ impl Widget {
                 0, 0, 0, 0, Some(taskbar), None, None, None,
             )?
         };
-        Ok(Self { window, taskbar })
+        Ok(Self { window, taskbar, tooltip: Tooltip::new(window).ok() })
+    }
+
+    pub fn set_tooltip(&mut self, text: String) {
+        if let Some(tooltip) = &mut self.tooltip {
+            tooltip.set_text(text);
+        }
     }
 
     pub fn is_alive_in(&self, taskbar: HWND) -> bool {
@@ -70,7 +77,8 @@ impl Widget {
     }
 
     fn width(&self, store: &Store) -> i32 {
-        self.scaled(if store.show_load { LOAD_WIDTH + WIDTH } else { WIDTH })
+        let load = if store.show_load { LOAD_WIDTH } else { 0 };
+        self.scaled(load + store.unit.column_width() + TOTAL_WIDTH)
     }
 
     /// Places the display to the left of the notification area (arrow, icons, clock).
@@ -93,13 +101,13 @@ impl Widget {
             return;
         }
         let line = self.scaled(LINE_HEIGHT);
-        let left = width - self.scaled(WIDTH);
-        let split = left + self.scaled(SPEED_WIDTH);
+        let split = width - self.scaled(TOTAL_WIDTH);
+        let left = split - self.scaled(store.unit.column_width());
         let top = height / 2 - line;
         let cell = |left, right, row| RECT { left, right, top: top + row * line, bottom: top + (row + 1) * line };
         let mut texts = vec![
-            (format!("↑: {}", speed(speeds.up)), cell(left, split, 0), DT_LEFT),
-            (format!("↓: {}", speed(speeds.down)), cell(left, split, 1), DT_LEFT),
+            (format!("↑: {}", store.unit.format(speeds.up)), cell(left, split, 0), DT_LEFT),
+            (format!("↓: {}", store.unit.format(speeds.down)), cell(left, split, 1), DT_LEFT),
             ("Total traffic:".to_string(), cell(split, width, 0), DT_CENTER),
             (size(store.today.total()), cell(split, width, 1), DT_CENTER),
         ];
@@ -220,8 +228,47 @@ pub fn uses_light_theme(name: PCWSTR) -> bool {
 
 const MB: f64 = 1024.0 * 1024.0;
 
-pub fn speed(bytes: f64) -> String {
-    format!("{} MB/s", number(bytes / MB))
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum SpeedUnit {
+    #[default]
+    Megabytes,
+    /// 1,000,000 bits, as internet providers count
+    Megabits,
+}
+
+impl SpeedUnit {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Megabytes => "MB/s",
+            Self::Megabits => "Mbit/s",
+        }
+    }
+
+    pub fn other(self) -> Self {
+        match self {
+            Self::Megabytes => Self::Megabits,
+            Self::Megabits => Self::Megabytes,
+        }
+    }
+
+    pub fn convert(self, bytes: f64) -> f64 {
+        match self {
+            Self::Megabytes => bytes / MB,
+            Self::Megabits => bytes * 8.0 / 1e6,
+        }
+    }
+
+    pub fn format(self, bytes: f64) -> String {
+        format!("{} {}", number(self.convert(bytes)), self.name())
+    }
+
+    /// Width of the speeds in the taskbar at 100 % scaling
+    fn column_width(self) -> i32 {
+        match self {
+            Self::Megabytes => 88,
+            Self::Megabits => 100,
+        }
+    }
 }
 
 pub fn size(bytes: u64) -> String {
@@ -239,8 +286,9 @@ mod tests {
 
     #[test]
     fn formats_speeds_and_sizes() {
-        assert_eq!(speed(0.38 * MB), "0.38 MB/s");
-        assert_eq!(speed(112.34 * MB), "112.3 MB/s");
+        assert_eq!(SpeedUnit::Megabytes.format(0.38 * MB), "0.38 MB/s");
+        assert_eq!(SpeedUnit::Megabytes.format(112.34 * MB), "112.3 MB/s");
+        assert_eq!(SpeedUnit::Megabits.format(1_250_000.0), "10.00 Mbit/s");
         assert_eq!(size(500 * 1024 * 1024), "500.0 MB");
         assert_eq!(size((8.56 * 1024.0 * MB) as u64), "8.56 GB");
     }

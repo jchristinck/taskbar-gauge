@@ -6,6 +6,19 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Tooltip of the display with today's upload and download and the total of this month.
+- Statistics window: totals and averages below both tables, and a comparison of this month
+  with the same days of the previous month.
+- Speeds can be shown in Mbit/s instead of MB/s (context menu).
+
+### Fixed
+
+- The statistics window no longer extends beyond small or highly scaled screens. Its
+  content is drawn smaller if necessary.
+- Standby appears as a gap in the speed chart instead of being skipped.
+
 ## [0.1.0] - 2026-12-23
 
 ### Added

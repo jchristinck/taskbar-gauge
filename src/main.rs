@@ -13,6 +13,7 @@ mod load;
 mod meter;
 mod statistics;
 mod store;
+mod tooltip;
 mod widget;
 
 use std::cell::RefCell;
@@ -31,12 +32,13 @@ use load::CpuMeter;
 use meter::Meter;
 use statistics::View;
 use store::Store;
-use widget::Widget;
+use widget::{SpeedUnit, Widget};
 
 const MENU_AUTOSTART: usize = 1;
 const MENU_QUIT: usize = 2;
 const MENU_STATISTICS: usize = 3;
 const MENU_LOAD: usize = 4;
+const MENU_UNIT: usize = 5;
 
 /// Development builds run alongside the installed display.
 const INSTANCE_NAME: PCWSTR = if cfg!(debug_assertions) { w!("TaskbarGaugeDevelopment") } else { w!("TaskbarGauge") };
@@ -74,7 +76,7 @@ impl App {
         let (up, down) = self.meter.read();
         self.store.add(up, down);
         let speed = Speed { up: up as f64 / seconds, down: down as f64 / seconds };
-        self.samples.push(speed);
+        self.samples.push(speed, seconds);
         let cpu = self.cpu.read();
         self.ticks += 1;
         if self.ticks.is_multiple_of(60) {
@@ -94,8 +96,10 @@ impl App {
         if self.widget.is_none() {
             self.widget = Widget::new(taskbar).ok();
         }
-        if let Some(widget) = &self.widget {
+        if let Some(widget) = &mut self.widget {
             widget.render(speed, [cpu, load::memory()], &self.store);
+            let month = self.store.last_months(0, 1)[0].traffic.unwrap_or_default();
+            widget.set_tooltip(format!("{}\nThis month: {}", today_text(&self.store), widget::size(month.total())));
         }
     }
 }
@@ -203,11 +207,14 @@ extern "system" fn widget_proc(window: HWND, message: u32, wparam: WPARAM, lpara
     LRESULT(0)
 }
 
+fn today_text(store: &Store) -> String {
+    format!("Today: ↑ {}   ↓ {}", widget::size(store.today.up), widget::size(store.today.down))
+}
+
 fn show_menu() {
-    let Some((controller, today, show_load)) = with_app(|app| {
-        let today = app.store.today;
-        (app.controller, format!("Today: ↑ {}   ↓ {}", widget::size(today.up), widget::size(today.down)), app.store.show_load)
-    }) else {
+    let Some((controller, today, show_load, unit)) =
+        with_app(|app| (app.controller, today_text(&app.store), app.store.show_load, app.store.unit))
+    else {
         return;
     };
     // The state is no longer borrowed here, so the display keeps updating while the menu is open.
@@ -221,6 +228,7 @@ fn show_menu() {
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, MENU_STATISTICS, w!("Statistics"));
         let _ = AppendMenuW(menu, MF_STRING | check(show_load), MENU_LOAD, w!("Show CPU and RAM"));
+        let _ = AppendMenuW(menu, MF_STRING | check(unit == SpeedUnit::Megabits), MENU_UNIT, w!("Show speed in Mbit/s"));
         let _ = AppendMenuW(menu, MF_STRING | check(autostart), MENU_AUTOSTART, w!("Start with Windows"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit"));
 
@@ -237,6 +245,12 @@ fn show_menu() {
             MENU_LOAD => {
                 with_app(|app| {
                     app.store.show_load = !show_load;
+                    app.store.save();
+                });
+            }
+            MENU_UNIT => {
+                with_app(|app| {
+                    app.store.unit = unit.other();
                     app.store.save();
                 });
             }
