@@ -6,6 +6,12 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A crash or power failure no longer resets today's traffic or the history. The data is
+  written to the disk before the old file is replaced, and the previous version of both
+  files is kept and used if a file is damaged.
+
 ## [0.4.0] - 2026-12-23
 
 ### Added

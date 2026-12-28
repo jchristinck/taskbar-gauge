@@ -8,6 +8,7 @@
 /taskbar-gauge-backup-*.txt
 /taskbar-gauge-history*.csv
 *.tmp
+*.bak
 
 # Local settings and secrets
 .env

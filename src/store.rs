@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::chart::Speed;
-use crate::files::{keep_as_backup, read_file, replace_file};
+use crate::files::{keep_as_backup, previous_version, read_file, replace_file};
 use crate::history::{Comparison, Date, History, Row, Traffic};
 use crate::widget::SpeedUnit;
 
@@ -31,28 +31,29 @@ impl Store {
         Self::load_from(&state_path(), &history_path(), Date::today())
     }
 
-    /// A missing or unreadable file means: start at 0.
+    /// If the file is missing or unreadable, the previous version counts. Without one: start at 0.
     fn load_from(state: &Path, history: &Path, today: Date) -> Self {
-        let text = read_file(state);
-        let mut store = Self::parse(text.as_deref().unwrap_or_default(), today, History::load(history));
-        store.damaged |= text.is_err();
-        store
+        let current = read_file(state);
+        let damaged = current.as_ref().map_or(true, |text| !text.trim().is_empty() && !is_intact(text));
+        let mut text = current.unwrap_or_default();
+        if !is_intact(&text) {
+            text = read_file(&previous_version(state)).ok().filter(|text| is_intact(text)).unwrap_or(text);
+        }
+        Self { damaged, ..Self::parse(&text, today, History::load(history)) }
     }
 
     fn parse(text: &str, today: Date, history: History) -> Self {
         let parts: Vec<&str> = text.trim().split(';').collect();
         let number = |i: usize| parts.get(i).and_then(|part| part.parse::<u64>().ok()).unwrap_or(0);
-        let is_number = |i: usize| parts.get(i).is_some_and(|part| part.parse::<u64>().is_ok());
-        let day = Date::parse(parts[0]);
         let mut store = Self {
-            day: day.unwrap_or(today),
+            day: Date::parse(parts[0]).unwrap_or(today),
             today: Traffic { up: number(1), down: number(2) },
             peak: Speed { up: number(6) as f64, down: number(7) as f64 },
             offset: i32::try_from(number(3)).unwrap_or(0),
             show_load: parts.get(4) != Some(&"0"),
             unit: if parts.get(5) == Some(&"1") { SpeedUnit::Megabits } else { SpeedUnit::Megabytes },
             unsaved: None,
-            damaged: !text.trim().is_empty() && !(day.is_some() && is_number(1) && is_number(2)),
+            damaged: false,
             history,
         };
         store.change_day(today);
@@ -125,6 +126,12 @@ impl Store {
         let (peak_up, peak_down) = (self.peak.up.round() as u64, self.peak.down.round() as u64);
         format!("{};{};{};{};{load};{unit};{peak_up};{peak_down}", self.day, self.today.up, self.today.down, self.offset)
     }
+}
+
+/// Whether the text contains at least a date and the traffic of that day
+fn is_intact(text: &str) -> bool {
+    let parts: Vec<&str> = text.trim().split(';').collect();
+    Date::parse(parts[0]).is_some() && (1..=2).all(|i| parts.get(i).is_some_and(|part| part.parse::<u64>().is_ok()))
 }
 
 fn state_path() -> PathBuf {
@@ -220,6 +227,30 @@ mod tests {
         let mut store = Store::load_from(&state, &history, date("2026-01-02"));
         store.save_to(&state, &history);
         assert!(!folder.join("state-backup-3.txt").exists()); // an intact file needs no backup
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn damaged_or_missing_state_is_restored_from_the_previous_version() {
+        let folder = std::env::temp_dir().join(format!("taskbar-gauge-previous-test-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let (state, history) = (folder.join("state.txt"), folder.join("history.csv"));
+        let load = || Store::load_from(&state, &history, date("2026-01-02"));
+        let mut store = parse("2026-01-02;5;7;30", "2026-01-02");
+        store.save_to(&state, &history);
+        store.today += Traffic { up: 1, down: 1 };
+        store.save_to(&state, &history);
+        assert_eq!(load().today, Traffic { up: 6, down: 8 });
+
+        fs::write(&state, [0; 54]).unwrap(); // as after a power failure
+        let mut restored = load();
+        assert_eq!((restored.today, restored.offset), (Traffic { up: 5, down: 7 }, 30));
+        restored.save_to(&state, &history);
+        assert_eq!(fs::read(folder.join("state-backup-1.txt")).unwrap(), [0; 54]);
+        assert_eq!(load().today, Traffic { up: 5, down: 7 });
+
+        fs::rename(&state, previous_version(&state)).unwrap();
+        assert_eq!(load().today, Traffic { up: 5, down: 7 });
         fs::remove_dir_all(&folder).unwrap();
     }
 

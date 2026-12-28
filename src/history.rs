@@ -7,7 +7,7 @@ use std::path::Path;
 
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
-use crate::files::{keep_as_backup, read_file, replace_file};
+use crate::files::{keep_as_backup, previous_version, read_file, replace_file};
 
 const HEADER: &str = "Date;Upload;Download";
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -143,12 +143,22 @@ pub fn average(rows: &[Row]) -> Option<Traffic> {
 }
 
 impl History {
-    /// Unreadable lines are skipped.
+    /// Unreadable lines are skipped. Days missing for that reason come from the previous version.
     pub fn load(path: &Path) -> Self {
-        match read_file(path) {
+        let mut history = match read_file(path) {
             Ok(text) => Self::parse(&text),
             Err(_) => Self { damaged: true, ..Self::default() },
+        };
+        if history.damaged || history.days.is_empty() {
+            let previous = Self::parse(&read_file(&previous_version(path)).unwrap_or_default());
+            for (date, traffic) in previous.days {
+                history.days.entry(date).or_insert_with(|| {
+                    history.changed = true;
+                    traffic
+                });
+            }
         }
+        history
     }
 
     fn parse(text: &str) -> Self {
@@ -330,6 +340,29 @@ mod tests {
         new_day(&mut history);
         assert!(history.save(&path));
         assert!(!folder.join("history-backup-3.csv").exists());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn damaged_or_missing_history_is_restored_from_the_previous_version() {
+        let folder = std::env::temp_dir().join(format!("taskbar-gauge-restore-test-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("history.csv");
+        let mut history = History::default();
+        for day in ["2026-12-01", "2026-12-02"] {
+            history.insert(date(day), Traffic { up: 1, down: 2 });
+            assert!(history.save(&path));
+        }
+
+        fs::write(&path, [0; 60]).unwrap(); // as after a power failure
+        let mut restored = History::load(&path);
+        assert_eq!(restored.days.keys().copied().collect::<Vec<_>>(), [date("2026-12-01")]);
+        assert!(restored.save(&path)); // repairs the file right away
+        assert_eq!(fs::read(folder.join("history-backup-1.csv")).unwrap(), [0; 60]);
+        assert_eq!(History::load(&path), History { days: restored.days, ..History::default() });
+
+        fs::rename(&path, previous_version(&path)).unwrap();
+        assert_eq!(History::load(&path).days.len(), 1);
         fs::remove_dir_all(&folder).unwrap();
     }
 

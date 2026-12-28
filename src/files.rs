@@ -1,7 +1,7 @@
 //! Reads and replaces the program's files without losing data.
 
-use std::fs;
-use std::io::{ErrorKind, Result};
+use std::fs::{self, File};
+use std::io::{ErrorKind, Result, Write};
 use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::Duration;
@@ -19,10 +19,29 @@ pub fn read_file(path: &Path) -> Result<String> {
     fs::read_to_string(path)
 }
 
-/// Writes a complete temporary file first and then swaps it in, so the file is never left half-written.
+/// Writes a complete temporary file first and then swaps it in, so the file is never left
+/// half-written. The version before is kept, see `previous_version`.
 pub fn replace_file(path: &Path, text: &str) -> bool {
     let temp = path.with_extension("tmp");
-    fs::write(&temp, text).and_then(|()| fs::rename(&temp, path)).is_ok()
+    let write = || {
+        let mut file = File::create(&temp)?;
+        file.write_all(text.as_bytes())?;
+        // Without this, a crash or power failure can leave a file of zeros under the new name.
+        file.sync_all()?;
+        drop(file);
+        match fs::rename(path, previous_version(path)) {
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        fs::rename(&temp, path)
+    };
+    write().is_ok()
+}
+
+/// Where `replace_file` keeps the version before the current one. It is needed if the file
+/// is damaged, or missing because the computer failed between the two renames.
+pub fn previous_version(path: &Path) -> PathBuf {
+    path.with_extension("bak")
 }
 
 /// Renames the file. Returns `false` if it is still in the way.

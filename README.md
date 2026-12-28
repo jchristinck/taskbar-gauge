@@ -80,13 +80,15 @@ in `target\debug`.
 - `taskbar-gauge.txt` next to the EXE: date, upload and download in bytes, distance
   to the notification area in pixels, whether CPU and RAM are shown (1 or 0), whether
   speeds are shown in Mbit/s (1 or 0), today's highest upload and download speed in bytes
-  per second. Saved every minute, after changes and on exit. If the file cannot be read at
-  the start, counting begins at 0 and the original is kept as
-  `taskbar-gauge-backup-1.txt`.
+  per second. Saved every minute, after changes and on exit.
 - `taskbar-gauge-history.csv` next to the EXE: one line per finished day with upload and
-  download in bytes. Written when the day changes. If the file contains lines the
-  program cannot read, for example after saving it in a spreadsheet, the original is kept
-  as `taskbar-gauge-history-backup-1.csv` before a new one is written.
+  download in bytes. Written when the day changes.
+- `taskbar-gauge.bak` and `taskbar-gauge-history.bak`: the previous version of each file.
+  It is used if the file is missing or cannot be read, for example after a power failure.
+  To start over, delete it as well.
+- `taskbar-gauge-backup-1.txt` and `taskbar-gauge-history-backup-1.csv`: the original of a
+  file the program could not read completely, for example after saving the history in a
+  spreadsheet. Further ones are numbered.
 - With autostart enabled, the entry `TaskbarGauge` under
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. Enabling it also undoes an earlier
   "disabled" in Task Manager.
