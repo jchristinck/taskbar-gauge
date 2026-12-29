@@ -23,8 +23,8 @@ const TEXT_LEFT: i32 = 32; // next to the check box
 const UNIT_TOP: i32 = OPTIONS_TOP + OPTION_HEIGHT;
 const UNIT_LEFT: i32 = MARGIN + TEXT_LEFT + 100;
 const UNIT_WIDTH: i32 = 60;
-const BARS_TITLE: i32 = UNIT_TOP + OPTION_HEIGHT + 4;
-const BARS_TOP: i32 = BARS_TITLE + 30;
+const ALL_BARS_TOP: i32 = UNIT_TOP + OPTION_HEIGHT + 4;
+const BARS_TOP: i32 = ALL_BARS_TOP + 30;
 const BAR_HEIGHT: i32 = 27;
 const BARS_PER_COLUMN: usize = 13; // down to the bottom of the window
 const LINK_TOP: i32 = OPTIONS_TOP + 2 * ROW_HEIGHT + 8;
@@ -35,11 +35,12 @@ const FOLDER_HEIGHT: i32 = 28;
 
 const UNITS: [SpeedUnit; 2] = [SpeedUnit::Megabytes, SpeedUnit::Megabits];
 
-/// Position and width of an entry in the list of `count` devices. Many devices get two columns.
+/// Position and width of an entry in the list of `count` devices, below the text of the switch
+/// for all bars. Many devices get two columns.
 fn bar_place(index: usize, count: usize) -> (i32, i32, i32) {
     let columns = if count > BARS_PER_COLUMN { 2 } else { 1 };
-    let width = PANEL_WIDTH / columns;
-    (MARGIN + (index / BARS_PER_COLUMN) as i32 * width, BARS_TOP + (index % BARS_PER_COLUMN) as i32 * BAR_HEIGHT, width)
+    let width = (PANEL_WIDTH - TEXT_LEFT) / columns;
+    (MARGIN + TEXT_LEFT + (index / BARS_PER_COLUMN) as i32 * width, BARS_TOP + (index % BARS_PER_COLUMN) as i32 * BAR_HEIGHT, width)
 }
 
 /// `devices`: number of devices in the list
@@ -60,6 +61,9 @@ pub fn target_at((x, y): (i32, i32), devices: usize) -> Option<Target> {
     if inside(MARGIN, OPTIONS_TOP, PANEL_WIDTH, OPTION_HEIGHT) {
         return Some(Target::Autostart);
     }
+    if inside(MARGIN, ALL_BARS_TOP, PANEL_WIDTH, BAR_HEIGHT) {
+        return Some(Target::AllBars);
+    }
     (0..devices.min(2 * BARS_PER_COLUMN))
         .find(|&index| {
             let (left, top, width) = bar_place(index, devices);
@@ -79,6 +83,7 @@ pub fn apply(target: Target) {
                 }
             });
         }
+        Target::AllBars => change(|store| store.show_bars = !store.show_bars),
         Target::Unit(unit) => change(|store| store.unit = unit),
         Target::Autostart => autostart::set(!autostart::is_enabled()),
         // The browser opens the page, this program has no connection of its own.
@@ -115,23 +120,25 @@ pub unsafe fn draw(canvas: &Canvas, store: &Store, devices: &[Device], hovered: 
             canvas.fill(left, ROWS_TOP - 24, PANEL_WIDTH, 1, colors.line);
         }
 
-        let check_box = |left: i32, top: i32, width: i32, on: bool, name: &str, target| {
+        let check_box = |left: i32, top: i32, width: i32, on: bool, name: &str, text: u32, target| {
             canvas.fill(left, top + 2, BOX_SIZE, BOX_SIZE, if on { colors.down } else { color(target) });
             if on {
                 canvas.icon(left, top, BOX_SIZE, '\u{E73E}', 0xFFFFFF);
             } else {
                 canvas.fill(left + 1, top + 3, BOX_SIZE - 2, BOX_SIZE - 2, colors.background);
             }
-            canvas.write(left + TEXT_LEFT, top, width - TEXT_LEFT, name, colors.text, DT_LEFT);
+            canvas.write(left + TEXT_LEFT, top, width - TEXT_LEFT, name, text, DT_LEFT);
         };
-        check_box(MARGIN, OPTIONS_TOP, PANEL_WIDTH, autostart::is_enabled(), "Start with Windows", Target::Autostart);
+        check_box(MARGIN, OPTIONS_TOP, PANEL_WIDTH, autostart::is_enabled(), "Start with Windows", colors.text, Target::Autostart);
         let note = "Shows the display after signing in";
         canvas.write(MARGIN + TEXT_LEFT, OPTIONS_TOP + ROW_HEIGHT - 2, PANEL_WIDTH - TEXT_LEFT, note, colors.muted, DT_LEFT);
 
-        canvas.write(MARGIN, BARS_TITLE, PANEL_WIDTH, "Bars in the taskbar", colors.muted, DT_LEFT);
+        check_box(MARGIN, ALL_BARS_TOP, PANEL_WIDTH, store.show_bars, "Show bars in the taskbar", colors.text, Target::AllBars);
+        // The selection can also be changed while the bars are hidden.
+        let text = if store.show_bars { colors.text } else { colors.muted };
         for (index, device) in devices.iter().take(2 * BARS_PER_COLUMN).enumerate() {
             let (left, top, width) = bar_place(index, devices.len());
-            check_box(left, top, width - 60, store.shows(&device.key), &device.name, Target::Bar(index));
+            check_box(left, top, width - 60, store.shows(&device.key), &device.name, text, Target::Bar(index));
             canvas.write(left + width - 60, top, 50, &format!("{:.0}%", device.load * 100.0), colors.muted, DT_RIGHT);
         }
 
@@ -165,9 +172,10 @@ mod tests {
         assert_eq!(target_at((MARGIN, MARGIN)), Some(Target::Back));
         assert_eq!(target_at((MARGIN, OPTIONS_TOP)), Some(Target::Autostart));
         assert_eq!(target_at((MARGIN + PANEL_WIDTH - 1, OPTIONS_TOP + OPTION_HEIGHT - 1)), Some(Target::Autostart));
-        assert_eq!(target_at((MARGIN, BARS_TOP)), Some(Target::Bar(0)));
+        assert_eq!(target_at((MARGIN, ALL_BARS_TOP)), Some(Target::AllBars));
+        assert_eq!(target_at((MARGIN + TEXT_LEFT, BARS_TOP)), Some(Target::Bar(0)));
         assert_eq!(target_at((MARGIN + PANEL_WIDTH - 1, BARS_TOP + 3 * BAR_HEIGHT - 1)), Some(Target::Bar(2)));
-        assert_eq!(target_at((MARGIN, BARS_TOP + 3 * BAR_HEIGHT)), None);
+        assert_eq!(target_at((MARGIN + TEXT_LEFT, BARS_TOP + 3 * BAR_HEIGHT)), None);
         assert_eq!(target_at((MARGIN, UNIT_TOP)), None);
         assert_eq!(target_at((UNIT_LEFT, UNIT_TOP)), Some(Target::Unit(SpeedUnit::Megabytes)));
         assert_eq!(target_at((UNIT_LEFT + UNIT_WIDTH, UNIT_TOP)), Some(Target::Unit(SpeedUnit::Megabits)));
@@ -179,9 +187,10 @@ mod tests {
 
     #[test]
     fn many_devices_get_two_columns() {
-        assert_eq!(target_at((MARGIN + PANEL_WIDTH / 2, BARS_TOP), 14), Some(Target::Bar(13)));
-        assert_eq!(target_at((MARGIN + PANEL_WIDTH / 2, BARS_TOP), 13), Some(Target::Bar(0)));
-        assert_eq!(target_at((MARGIN + PANEL_WIDTH / 2, BARS_TOP + BAR_HEIGHT), 14), None);
+        const SECOND_COLUMN: i32 = MARGIN + TEXT_LEFT + (PANEL_WIDTH - TEXT_LEFT) / 2;
+        assert_eq!(target_at((SECOND_COLUMN, BARS_TOP), 14), Some(Target::Bar(13)));
+        assert_eq!(target_at((SECOND_COLUMN, BARS_TOP), 13), Some(Target::Bar(0)));
+        assert_eq!(target_at((SECOND_COLUMN, BARS_TOP + BAR_HEIGHT), 14), None);
         assert!(BARS_TOP + BARS_PER_COLUMN as i32 * BAR_HEIGHT <= HEIGHT);
     }
 

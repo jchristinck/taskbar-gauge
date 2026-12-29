@@ -18,10 +18,12 @@ byte counters and the load figures of Windows once per second.
 - **Drag with the left mouse button:** move the display sideways.
 - **Point at the display:** today's upload and download, today's highest speeds and
   the total of this month.
-- **Right-click:** today's upload and download, "Statistics", "Settings", "Quit".
+- **Right-click:** today's upload and download, "Show bars" (all bars at
+  once), "Statistics", "Settings", "Quit".
 - **Settings:** also behind the gear at the bottom right of the statistics. Start with
-  Windows, speed in MB/s or Mbit/s, a bar for each device (CPU, RAM, every GPU and disk),
-  version, project page and data folder. Changes apply immediately. The arrow or Esc leads back to the statistics.
+  Windows, speed in MB/s or Mbit/s, a switch for all bars, a bar for each device (CPU, RAM,
+  every GPU and disk), version, project page and data folder. Changes apply immediately. The
+  arrow or Esc leads back to the statistics.
 - **Statistics:** traffic of the last 14 days and the last 12 months. A dash means
   nothing was recorded for that period. Older data: mouse wheel (over either table),
   arrow keys, Page Up/Down, or a click on a month. Home returns to today, Esc closes
@@ -83,7 +85,7 @@ in `target\debug`.
 - Bars are yellow from 70 % and red from 90 %.
 - GPU load is the load of the busiest engine (3D, copy, video, ...), all programs together.
 - Disk load is the share of time the disk was busy, not the space in use.
-- GPUs and disks are only queried while one of them has a bar or the settings are open. A
+- GPUs and disks are only queried while one of them shows a bar or the settings are open. A
   selected disk that is not connected has no bar until it is back.
 
 ## What is stored
@@ -92,7 +94,8 @@ in `target\debug`.
   to the notification area in pixels, whether CPU or RAM is shown (1 or 0, for older versions), whether
   speeds are shown in Mbit/s (1 or 0), today's highest upload and download speed in bytes
   per second, whether days and months are shown as a chart (1 or 0 each), names
-  of the devices with a bar. Saved every minute, after changes and on exit.
+  of the devices with a bar, whether bars are shown (1 or 0). Saved
+  every minute, after changes and on exit.
 - `taskbar-gauge-history.csv` next to the EXE: one line per finished day with upload and
   download in bytes. Written when the day changes.
 - `taskbar-gauge.bak` and `taskbar-gauge-history.bak`: the previous version of each file.

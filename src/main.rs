@@ -40,6 +40,7 @@ use widget::Widget;
 const MENU_STATISTICS: usize = 1;
 const MENU_SETTINGS: usize = 2;
 const MENU_QUIT: usize = 3;
+const MENU_BARS: usize = 4;
 
 /// Development builds run alongside the installed display.
 const INSTANCE_NAME: PCWSTR = if cfg!(debug_assertions) { w!("TaskbarGaugeDevelopment") } else { w!("TaskbarGauge") };
@@ -90,7 +91,7 @@ impl App {
         self.store.add_speed(speed, seconds);
         self.samples.push(speed, seconds);
         let all = self.statistics.as_ref().is_some_and(|view| view.settings);
-        self.devices = self.monitor.read(&self.store.bars, all);
+        self.devices = self.monitor.read(self.store.visible_bars(), all);
         self.ticks += 1;
         if self.ticks.is_multiple_of(60) {
             self.store.save();
@@ -113,7 +114,7 @@ impl App {
             self.widget = Widget::new(taskbar).ok();
         }
         if let Some(widget) = &mut self.widget {
-            let shown = self.devices.iter().filter(|device| self.store.shows(&device.key));
+            let shown = self.devices.iter().filter(|device| self.store.visible_bars().contains(&device.key));
             let loads: Vec<_> = shown.map(|device| (device.label.as_str(), device.load)).collect();
             widget.render(speed, &loads, &self.store);
             let month = self.store.last_months(0, 1)[0].traffic.unwrap_or_default();
@@ -132,7 +133,7 @@ impl App {
     /// Lists all devices right away when the settings open.
     fn list_devices(&mut self) {
         self.devices.retain(|device| [devices::CPU, devices::MEMORY].contains(&device.key.as_str()));
-        self.devices.extend(self.monitor.gpus_and_disks(&self.store.bars, true));
+        self.devices.extend(self.monitor.gpus_and_disks(self.store.visible_bars(), true));
     }
 }
 
@@ -184,7 +185,7 @@ fn main() -> Result<()> {
         with_app(|app| {
             // Opening the counters for GPUs takes most of a second. Show the rest before that.
             app.show(Speed { up: 0.0, down: 0.0 });
-            app.monitor.gpus_and_disks(&app.store.bars, false);
+            app.monitor.gpus_and_disks(app.store.visible_bars(), false);
         });
 
         let mut message = MSG::default();
@@ -275,11 +276,18 @@ fn today_text(store: &Store) -> String {
 }
 
 fn show_menu() {
-    let Some((controller, today, warning)) =
-        with_app(|app| (app.controller, today_text(&app.store), save_warning(&app.store)))
-    else {
-        return;
-    };
+    let state = with_app(|app| {
+        // Without a selected device there is nothing to show.
+        let bars = if app.store.bars.is_empty() {
+            MF_GRAYED
+        } else if app.store.show_bars {
+            MF_CHECKED
+        } else {
+            MF_UNCHECKED
+        };
+        (app.controller, today_text(&app.store), save_warning(&app.store), bars)
+    });
+    let Some((controller, today, warning, bars)) = state else { return };
     // The state is no longer borrowed here, so the display keeps updating while the menu is open.
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
@@ -288,6 +296,7 @@ fn show_menu() {
             let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &HSTRING::from(warning));
         }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING | bars, MENU_BARS, w!("Show bars"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_STATISTICS, w!("Statistics"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_SETTINGS, w!("Settings"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit"));
@@ -302,6 +311,7 @@ fn show_menu() {
             choice @ (MENU_STATISTICS | MENU_SETTINGS) => {
                 let _ = statistics::open(choice == MENU_SETTINGS);
             }
+            MENU_BARS => settings::apply(statistics::Target::AllBars),
             MENU_QUIT => PostQuitMessage(0),
             _ => {}
         }

@@ -62,6 +62,8 @@ pub enum Target {
     Month(i64),
     Settings,
     Back,
+    /// Shows or hides all bars at once
+    AllBars,
     /// Position in the list of devices
     Bar(usize),
     Unit(SpeedUnit),

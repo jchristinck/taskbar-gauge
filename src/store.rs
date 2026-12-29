@@ -1,4 +1,4 @@
-//! Today's traffic and the position, stored as one line of text: date;up;down;offset;load;unit;peak up;peak down;day chart;month chart;bars
+//! Today's traffic and the position, stored as one line of text: date;up;down;offset;load;unit;peak up;peak down;day chart;month chart;bars;show bars
 //! When the day changes, the finished day moves to the history (history.rs).
 
 use std::path::{Path, PathBuf};
@@ -19,6 +19,8 @@ pub struct Store {
     pub offset: i32,
     /// Keys of the devices with a bar in the taskbar, also of those that are not connected
     pub bars: Vec<String>,
+    /// Hides all bars at once without losing the selection
+    pub show_bars: bool,
     pub unit: SpeedUnit,
     /// Whether the statistics show the days and the months as a chart instead of a table
     pub charts: [bool; 2],
@@ -58,6 +60,7 @@ impl Store {
                 None if parts.get(4) == Some(&"0") => Vec::new(),
                 None => vec![CPU.to_string(), MEMORY.to_string()], // up to version 0.5
             },
+            show_bars: parts.get(11) != Some(&"0"),
             unit: if parts.get(5) == Some(&"1") { SpeedUnit::Megabits } else { SpeedUnit::Megabytes },
             charts: [8, 9].map(|i| parts.get(i) == Some(&"1")),
             unsaved: None,
@@ -91,6 +94,12 @@ impl Store {
         }
     }
 
+    /// Keys of the devices whose bars are shown at the moment
+    pub fn visible_bars(&self) -> &[String] {
+        if self.show_bars { &self.bars } else { &[] }
+    }
+
+    /// Whether the device is selected
     pub fn shows(&self, key: &str) -> bool {
         self.bars.iter().any(|bar| bar == key)
     }
@@ -142,10 +151,11 @@ impl Store {
     }
 
     fn to_line(&self) -> String {
-        let (load, unit) = (u8::from(self.shows(CPU) || self.shows(MEMORY)), u8::from(self.unit == SpeedUnit::Megabits));
+        let load = self.visible_bars().iter().any(|key| key == CPU || key == MEMORY);
+        let (load, bars, unit) = (u8::from(load), u8::from(self.show_bars), u8::from(self.unit == SpeedUnit::Megabits));
         let (peak_up, peak_down) = (self.peak.up.round() as u64, self.peak.down.round() as u64);
         let [days, months] = self.charts.map(u8::from);
-        format!("{};{};{};{};{load};{unit};{peak_up};{peak_down};{days};{months};{}", self.day, self.today.up, self.today.down, self.offset, self.bars.join("|"))
+        format!("{};{};{};{};{load};{unit};{peak_up};{peak_down};{days};{months};{};{bars}", self.day, self.today.up, self.today.down, self.offset, self.bars.join("|"))
     }
 }
 
@@ -181,10 +191,10 @@ mod tests {
     fn saves_and_loads_the_same_day() {
         let store = parse("2026-01-02;5;7;30", "2026-01-02");
         assert_eq!((store.today, store.offset), (Traffic { up: 5, down: 7 }, 30));
-        assert_eq!(store.to_line(), "2026-01-02;5;7;30;1;0;0;0;0;0;cpu|ram"); // the last seven fields are optional
+        assert_eq!(store.to_line(), "2026-01-02;5;7;30;1;0;0;0;0;0;cpu|ram;1"); // the last eight fields are optional
         let changed = parse("2026-01-02;5;7;30;0;1;8;9;0;1", "2026-01-02");
         assert_eq!((changed.bars.len(), changed.unit, changed.charts), (0, SpeedUnit::Megabits, [false, true]));
-        assert_eq!(changed.to_line(), "2026-01-02;5;7;30;0;1;8;9;0;1;");
+        assert_eq!(changed.to_line(), "2026-01-02;5;7;30;0;1;8;9;0;1;;1");
         assert_eq!(parse(&changed.to_line(), "2026-01-02").bars.len(), 0);
         assert_eq!(store.history, History::default());
     }
@@ -217,7 +227,7 @@ mod tests {
         fs::create_dir_all(&folder).unwrap();
         store.save_to(&state, &history);
         assert_eq!(store.unsaved, None);
-        assert_eq!(fs::read_to_string(&state).unwrap(), "2026-01-03;0;0;30;1;0;0;0;0;0;cpu|ram");
+        assert_eq!(fs::read_to_string(&state).unwrap(), "2026-01-03;0;0;30;1;0;0;0;0;0;cpu|ram;1");
         assert!(fs::read_to_string(&history).unwrap().contains("2026-01-02;5;7"));
         fs::remove_dir_all(&folder).unwrap();
     }
@@ -229,9 +239,20 @@ mod tests {
         store.toggle("gpu:Some Card");
         store.toggle("disk:C:");
         let line = store.to_line();
-        assert_eq!(line, "2026-01-02;5;7;30;1;0;0;0;0;0;ram|gpu:Some Card|disk:C:");
+        assert_eq!(line, "2026-01-02;5;7;30;1;0;0;0;0;0;ram|gpu:Some Card|disk:C:;1");
         assert_eq!(parse(&line, "2026-01-02"), store);
         assert!(store.shows("disk:C:") && !store.shows(CPU));
+    }
+
+    #[test]
+    fn hiding_all_bars_keeps_the_selection() {
+        let mut store = parse("2026-01-02;5;7;30;1;0;0;0;0;0;ram|disk:C:", "2026-01-02"); // version 0.7
+        assert_eq!(store.visible_bars(), ["ram", "disk:C:"]);
+        store.show_bars = false;
+        assert!(store.visible_bars().is_empty() && store.shows(MEMORY));
+        let line = store.to_line();
+        assert_eq!(line, "2026-01-02;5;7;30;0;0;0;0;0;0;ram|disk:C:;0");
+        assert_eq!(parse(&line, "2026-01-02"), store);
     }
 
     #[test]

@@ -6,6 +6,11 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Switch that shows or hides all bars at once, in the context menu and on the settings page.
+  The selection of devices is kept.
+
 ## [0.7.1] - 2026-12-29
 
 ### Changed
