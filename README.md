@@ -80,6 +80,7 @@ in `target\debug`.
 - 1 MB is 1024 × 1024 bytes. 1 Mbit is 1,000,000 bits, as internet providers count.
 - CPU load is the share of time all cores together were busy. Task Manager also
   considers the clock speed, so its number can differ.
+- Bars are yellow from 70 % and red from 90 %.
 - GPU load is the load of the busiest engine (3D, copy, video, ...), all programs together.
 - Disk load is the share of time the disk was busy, not the space in use.
 - GPUs and disks are only queried while one of them has a bar or the settings are open. A

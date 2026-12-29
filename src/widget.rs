@@ -12,18 +12,22 @@ use crate::store::Store;
 use crate::tooltip::Tooltip;
 
 // Sizes in pixels at 100 % scaling
-const TOTAL_WIDTH: i32 = 88;
+const TOTAL_WIDTH: i32 = 76;
 const LINE_HEIGHT: i32 = 18;
+const ROW_HEIGHT: i32 = 24; // half of the taskbar in Windows 11, less if it is lower
 const FONT_SIZE: i32 = 13;
-const LOAD_WIDTH: i32 = 134; // two bars, one above the other, to the left of the speeds
-const LOAD_LABEL: i32 = 36;
-const LOAD_BAR: i32 = 46;
-const LOAD_BAR_HEIGHT: i32 = 6;
-const LOAD_PERCENT: i32 = 38;
+const LOAD_WIDTH: i32 = 78; // two devices, one above the other, to the left of the speeds
+const LOAD_BAR: i32 = 66; // below name and percentage
+const LOAD_BAR_TOP: i32 = 16;
+const LOAD_BAR_HEIGHT: i32 = 4;
 
 // Brightness is opacity here, see `blend`.
 const BAR_EMPTY: u32 = 0x0050_5050;
 const BAR_FILLED: u32 = 0x00E6_E6E6;
+
+// From this percentage on a bar is yellow or red.
+const HIGH_LOAD: f64 = 70.0;
+const VERY_HIGH_LOAD: f64 = 90.0;
 
 pub struct Widget {
     window: HWND,
@@ -105,33 +109,42 @@ impl Widget {
         let line = self.scaled(LINE_HEIGHT);
         let split = width - self.scaled(TOTAL_WIDTH);
         let left = split - self.scaled(store.unit.column_width());
-        let top = height / 2 - line;
-        let cell = |left, right, row| RECT { left, right, top: top + row * line, bottom: top + (row + 1) * line };
+        let row_height = (height / 2).clamp(line, self.scaled(ROW_HEIGHT));
+        // Without bars the text is in the middle of its row.
+        let top = height / 2 - row_height + if loads.is_empty() { (row_height - line) / 2 } else { 0 };
+        let cell = |left, right, row| RECT { left, right, top: top + row * row_height, bottom: top + row * row_height + line };
         let mut texts = vec![
             (format!("↑: {}", store.unit.format(speeds.up)), cell(left, split, 0), DT_LEFT),
             (format!("↓: {}", store.unit.format(speeds.down)), cell(left, split, 1), DT_LEFT),
             ("Total traffic:".to_string(), cell(split, width, 0), DT_CENTER),
             (size(store.today.total()), cell(split, width, 1), DT_CENTER),
         ];
-        let mut bars = Vec::new();
+        let dark_text = uses_light_theme(w!("SystemUsesLightTheme"));
+        let (mut bars, mut colored) = (Vec::new(), Vec::new());
         for (index, (name, load)) in (0..).zip(loads) {
-            let column = self.scaled(index / 2 * LOAD_WIDTH);
-            let start = column + self.scaled(LOAD_LABEL);
-            let area = cell(column, start, index % 2);
+            let start = self.scaled(index / 2 * LOAD_WIDTH);
             let length = self.scaled(LOAD_BAR);
-            let number = RECT { left: start + length, right: start + length + self.scaled(LOAD_PERCENT), ..area };
+            let area = cell(start, start + length, index % 2);
             texts.push((name.to_string(), area, DT_LEFT));
-            texts.push((format!("{:.0}%", load * 100.0), number, DT_RIGHT));
-            let top = area.top + (line - self.scaled(LOAD_BAR_HEIGHT)) / 2;
+            texts.push((format!("{:.0}%", load * 100.0), area, DT_RIGHT));
+            let top = area.top + self.scaled(LOAD_BAR_TOP);
             let bar = |width| RECT { left: start, top, right: start + width, bottom: top + self.scaled(LOAD_BAR_HEIGHT) };
             bars.push((bar(length), BAR_EMPTY));
-            bars.push((bar((load * f64::from(length)).round() as i32), BAR_FILLED));
+            let filled = bar((load * f64::from(length)).round() as i32);
+            match load_color(*load, dark_text) {
+                Some(color) => colored.push((filled, color)),
+                None => bars.push((filled, BAR_FILLED)),
+            }
         }
         self.place(store);
-        self.draw(width, height, &texts, &bars);
+        self.draw((width, height), dark_text, &texts, &bars, &colored);
     }
 
-    fn draw(&self, width: i32, height: i32, texts: &[(String, RECT, DRAW_TEXT_FORMAT)], bars: &[(RECT, u32)]) {
+    /// `bars` have the color of the text, `colored` have their own.
+    fn draw(
+        &self, (width, height): (i32, i32), dark_text: bool, texts: &[(String, RECT, DRAW_TEXT_FORMAT)],
+        bars: &[(RECT, u32)], colored: &[(RECT, u32)],
+    ) {
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -170,9 +183,16 @@ impl Widget {
                 let _ = DeleteObject(brush.into());
             }
             let _ = GdiFlush();
-            let dark_text = uses_light_theme(w!("SystemUsesLightTheme"));
-            for pixel in std::slice::from_raw_parts_mut(bits.cast::<u32>(), (width * height) as usize) {
+            let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (width * height) as usize);
+            for pixel in pixels.iter_mut() {
                 *pixel = blend(*pixel, dark_text);
+            }
+            for (area, color) in colored {
+                for y in area.top.max(0)..area.bottom.min(height) {
+                    for x in area.left.max(0)..area.right.min(width) {
+                        pixels[(y * width + x) as usize] = 0xFF00_0000 | color;
+                    }
+                }
             }
 
             let mode = BLENDFUNCTION {
@@ -198,6 +218,19 @@ impl Widget {
 impl Drop for Widget {
     fn drop(&mut self) {
         let _ = unsafe { DestroyWindow(self.window) };
+    }
+}
+
+/// Color (RGB) of a bar with a high load, matching the displayed percentage. `None`: like the text
+fn load_color(load: f64, dark_text: bool) -> Option<u32> {
+    let percent = (load * 100.0).round();
+    let (yellow, red) = if dark_text { (0xB8_6E00, 0xC4_2B1C) } else { (0xFF_C83D, 0xFF_5A4F) };
+    if percent >= VERY_HIGH_LOAD {
+        Some(red)
+    } else if percent >= HIGH_LOAD {
+        Some(yellow)
+    } else {
+        None
     }
 }
 
@@ -257,11 +290,11 @@ impl SpeedUnit {
         format!("{} {}", number(self.convert(bytes)), self.name())
     }
 
-    /// Width of the speeds in the taskbar at 100 % scaling
+    /// Width of the speeds in the taskbar at 100 % scaling, just enough for the longest number
     fn column_width(self) -> i32 {
         match self {
-            Self::Megabytes => 88,
-            Self::Megabits => 100,
+            Self::Megabytes => 80,
+            Self::Megabits => 88,
         }
     }
 }
@@ -272,7 +305,8 @@ pub fn size(bytes: u64) -> String {
 }
 
 fn number(value: f64) -> String {
-    if value < 99.995 { format!("{value:.2}") } else { format!("{value:.1}") }
+    let decimals = if value < 99.995 { 2 } else if value < 999.95 { 1 } else { 0 };
+    format!("{value:.decimals$}")
 }
 
 #[cfg(test)]
@@ -283,9 +317,20 @@ mod tests {
     fn formats_speeds_and_sizes() {
         assert_eq!(SpeedUnit::Megabytes.format(0.38 * MB), "0.38 MB/s");
         assert_eq!(SpeedUnit::Megabytes.format(112.34 * MB), "112.3 MB/s");
+        assert_eq!(SpeedUnit::Megabytes.format(1234.5 * MB), "1234 MB/s");
+        assert_eq!(SpeedUnit::Megabits.format(124_990_000.0), "999.9 Mbit/s");
         assert_eq!(SpeedUnit::Megabits.format(1_250_000.0), "10.00 Mbit/s");
         assert_eq!(size(500 * 1024 * 1024), "500.0 MB");
         assert_eq!(size((8.56 * 1024.0 * MB) as u64), "8.56 GB");
+    }
+
+    #[test]
+    fn high_load_is_colored() {
+        assert_eq!(load_color(0.694, false), None);
+        assert_eq!(load_color(0.695, false), Some(0xFF_C83D)); // displayed as 70 %
+        assert_eq!(load_color(0.894, false), Some(0xFF_C83D));
+        assert_eq!(load_color(0.9, false), Some(0xFF_5A4F));
+        assert_ne!(load_color(1.0, true), load_color(1.0, false));
     }
 
     #[test]

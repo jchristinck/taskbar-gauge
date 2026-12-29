@@ -6,6 +6,16 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- The bars in the taskbar turn yellow from 70 % and red from 90 %.
+
+### Changed
+
+- The bars in the taskbar are below the name and percentage and take about 40 % less space.
+- The display uses the full height of the taskbar and has smaller gaps.
+- Numbers from 1000 on have no decimals.
+
 ## [0.6.0] - 2026-12-29
 
 ### Added
