@@ -6,6 +6,8 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-29
+
 ### Added
 
 - Statistics window: days and months can be shown as a chart instead of a table, with small
