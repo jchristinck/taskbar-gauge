@@ -98,7 +98,10 @@ impl App {
         if let Some(view) = &self.statistics {
             let _ = unsafe { InvalidateRect(Some(view.window), None, false) };
         }
+        self.show(speed);
+    }
 
+    fn show(&mut self, speed: Speed) {
         let Some(taskbar) = widget::find_taskbar() else {
             self.widget = None; // Explorer is restarting
             return;
@@ -157,11 +160,12 @@ fn main() -> Result<()> {
             0, 0, 0, 0, None, None, Some(instance), None,
         )?;
 
+        let mut monitor = Monitor::default();
+        monitor.read(&[], false); // the CPU load is an average since the previous call
         let mut meter = Meter::default();
         meter.read(); // remember the initial counters
-        let mut monitor = Monitor::default();
         let store = Store::load();
-        let devices = monitor.read(&store.bars, false);
+        let devices = monitor.read(&[], false);
         let app = App {
             controller,
             meter,
@@ -177,6 +181,11 @@ fn main() -> Result<()> {
         };
         APP.with(|cell| *cell.borrow_mut() = Some(app));
         SetTimer(Some(controller), 1, 1000, None);
+        with_app(|app| {
+            // Opening the counters for GPUs takes most of a second. Show the rest before that.
+            app.show(Speed { up: 0.0, down: 0.0 });
+            app.monitor.gpus_and_disks(&app.store.bars, false);
+        });
 
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
