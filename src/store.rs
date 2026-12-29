@@ -1,9 +1,10 @@
-//! Today's traffic and the position, stored as one line of text: date;up;down;offset;load;unit;peak up;peak down;day chart;month chart
+//! Today's traffic and the position, stored as one line of text: date;up;down;offset;load;unit;peak up;peak down;day chart;month chart;bars
 //! When the day changes, the finished day moves to the history (history.rs).
 
 use std::path::{Path, PathBuf};
 
 use crate::chart::Speed;
+use crate::devices::{CPU, MEMORY};
 use crate::files::{keep_as_backup, previous_version, read_file, replace_file};
 use crate::history::{Comparison, Date, History, Row, Traffic};
 use crate::widget::SpeedUnit;
@@ -16,8 +17,8 @@ pub struct Store {
     pub peak: Speed,
     /// Distance between the display and the notification area in pixels
     pub offset: i32,
-    /// Whether the display shows the bars for CPU and RAM
-    pub show_load: bool,
+    /// Keys of the devices with a bar in the taskbar, also of those that are not connected
+    pub bars: Vec<String>,
     pub unit: SpeedUnit,
     /// Whether the statistics show the days and the months as a chart instead of a table
     pub charts: [bool; 2],
@@ -52,7 +53,11 @@ impl Store {
             today: Traffic { up: number(1), down: number(2) },
             peak: Speed { up: number(6) as f64, down: number(7) as f64 },
             offset: i32::try_from(number(3)).unwrap_or(0),
-            show_load: parts.get(4) != Some(&"0"),
+            bars: match parts.get(10) {
+                Some(keys) => keys.split('|').filter(|key| !key.is_empty()).map(str::to_string).collect(),
+                None if parts.get(4) == Some(&"0") => Vec::new(),
+                None => vec![CPU.to_string(), MEMORY.to_string()], // up to version 0.5
+            },
             unit: if parts.get(5) == Some(&"1") { SpeedUnit::Megabits } else { SpeedUnit::Megabytes },
             charts: [8, 9].map(|i| parts.get(i) == Some(&"1")),
             unsaved: None,
@@ -83,6 +88,18 @@ impl Store {
             self.peak = Speed::default();
             // The new day only has a value already if the clock was set back.
             self.today = self.history.get(today).unwrap_or_default();
+        }
+    }
+
+    pub fn shows(&self, key: &str) -> bool {
+        self.bars.iter().any(|bar| bar == key)
+    }
+
+    pub fn toggle(&mut self, key: &str) {
+        if self.shows(key) {
+            self.bars.retain(|bar| bar != key);
+        } else {
+            self.bars.push(key.to_string());
         }
     }
 
@@ -125,10 +142,10 @@ impl Store {
     }
 
     fn to_line(&self) -> String {
-        let (load, unit) = (u8::from(self.show_load), u8::from(self.unit == SpeedUnit::Megabits));
+        let (load, unit) = (u8::from(self.shows(CPU) || self.shows(MEMORY)), u8::from(self.unit == SpeedUnit::Megabits));
         let (peak_up, peak_down) = (self.peak.up.round() as u64, self.peak.down.round() as u64);
         let [days, months] = self.charts.map(u8::from);
-        format!("{};{};{};{};{load};{unit};{peak_up};{peak_down};{days};{months}", self.day, self.today.up, self.today.down, self.offset)
+        format!("{};{};{};{};{load};{unit};{peak_up};{peak_down};{days};{months};{}", self.day, self.today.up, self.today.down, self.offset, self.bars.join("|"))
     }
 }
 
@@ -164,10 +181,11 @@ mod tests {
     fn saves_and_loads_the_same_day() {
         let store = parse("2026-01-02;5;7;30", "2026-01-02");
         assert_eq!((store.today, store.offset), (Traffic { up: 5, down: 7 }, 30));
-        assert_eq!(store.to_line(), "2026-01-02;5;7;30;1;0;0;0;0;0"); // the last six fields are optional
+        assert_eq!(store.to_line(), "2026-01-02;5;7;30;1;0;0;0;0;0;cpu|ram"); // the last seven fields are optional
         let changed = parse("2026-01-02;5;7;30;0;1;8;9;0;1", "2026-01-02");
-        assert_eq!((changed.show_load, changed.unit, changed.charts), (false, SpeedUnit::Megabits, [false, true]));
-        assert_eq!(changed.to_line(), "2026-01-02;5;7;30;0;1;8;9;0;1");
+        assert_eq!((changed.bars.len(), changed.unit, changed.charts), (0, SpeedUnit::Megabits, [false, true]));
+        assert_eq!(changed.to_line(), "2026-01-02;5;7;30;0;1;8;9;0;1;");
+        assert_eq!(parse(&changed.to_line(), "2026-01-02").bars.len(), 0);
         assert_eq!(store.history, History::default());
     }
 
@@ -199,9 +217,21 @@ mod tests {
         fs::create_dir_all(&folder).unwrap();
         store.save_to(&state, &history);
         assert_eq!(store.unsaved, None);
-        assert_eq!(fs::read_to_string(&state).unwrap(), "2026-01-03;0;0;30;1;0;0;0;0;0");
+        assert_eq!(fs::read_to_string(&state).unwrap(), "2026-01-03;0;0;30;1;0;0;0;0;0;cpu|ram");
         assert!(fs::read_to_string(&history).unwrap().contains("2026-01-02;5;7"));
         fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn bars_are_selected_one_by_one() {
+        let mut store = parse("2026-01-02;5;7;30", "2026-01-02");
+        store.toggle(CPU);
+        store.toggle("gpu:Some Card");
+        store.toggle("disk:C:");
+        let line = store.to_line();
+        assert_eq!(line, "2026-01-02;5;7;30;1;0;0;0;0;0;ram|gpu:Some Card|disk:C:");
+        assert_eq!(parse(&line, "2026-01-02"), store);
+        assert!(store.shows("disk:C:") && !store.shows(CPU));
     }
 
     #[test]

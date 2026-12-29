@@ -8,10 +8,12 @@
 
 mod autostart;
 mod chart;
+mod devices;
 mod files;
 mod history;
 mod load;
 mod meter;
+mod settings;
 mod statistics;
 mod store;
 mod tooltip;
@@ -29,17 +31,15 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use chart::{Samples, Speed};
-use load::CpuMeter;
+use devices::{Device, Monitor};
 use meter::Meter;
 use statistics::View;
 use store::Store;
-use widget::{SpeedUnit, Widget};
+use widget::Widget;
 
-const MENU_AUTOSTART: usize = 1;
-const MENU_QUIT: usize = 2;
-const MENU_STATISTICS: usize = 3;
-const MENU_LOAD: usize = 4;
-const MENU_UNIT: usize = 5;
+const MENU_STATISTICS: usize = 1;
+const MENU_SETTINGS: usize = 2;
+const MENU_QUIT: usize = 3;
 
 /// Development builds run alongside the installed display.
 const INSTANCE_NAME: PCWSTR = if cfg!(debug_assertions) { w!("TaskbarGaugeDevelopment") } else { w!("TaskbarGauge") };
@@ -57,7 +57,9 @@ struct App {
     /// Invisible window for the timer and the menu. It survives a restart of Explorer.
     controller: HWND,
     meter: Meter,
-    cpu: CpuMeter,
+    monitor: Monitor,
+    /// The selected devices, while the settings are open all of them
+    devices: Vec<Device>,
     samples: Samples,
     store: Store,
     last_tick: Instant,
@@ -87,7 +89,8 @@ impl App {
         let speed = Speed { up: up as f64 / seconds, down: down as f64 / seconds };
         self.store.add_speed(speed, seconds);
         self.samples.push(speed, seconds);
-        let cpu = self.cpu.read();
+        let all = self.statistics.as_ref().is_some_and(|view| view.settings);
+        self.devices = self.monitor.read(&self.store.bars, all);
         self.ticks += 1;
         if self.ticks.is_multiple_of(60) {
             self.store.save();
@@ -107,7 +110,9 @@ impl App {
             self.widget = Widget::new(taskbar).ok();
         }
         if let Some(widget) = &mut self.widget {
-            widget.render(speed, [cpu, load::memory()], &self.store);
+            let shown = self.devices.iter().filter(|device| self.store.shows(&device.key));
+            let loads: Vec<_> = shown.map(|device| (device.label.as_str(), device.load)).collect();
+            widget.render(speed, &loads, &self.store);
             let month = self.store.last_months(0, 1)[0].traffic.unwrap_or_default();
             let (peak, unit) = (self.store.peak, self.store.unit);
             let mut text = format!(
@@ -119,6 +124,12 @@ impl App {
             }
             widget.set_tooltip(text);
         }
+    }
+
+    /// Lists all devices right away when the settings open.
+    fn list_devices(&mut self) {
+        self.devices.retain(|device| [devices::CPU, devices::MEMORY].contains(&device.key.as_str()));
+        self.devices.extend(self.monitor.gpus_and_disks(&self.store.bars, true));
     }
 }
 
@@ -148,14 +159,16 @@ fn main() -> Result<()> {
 
         let mut meter = Meter::default();
         meter.read(); // remember the initial counters
-        let mut cpu = CpuMeter::default();
-        cpu.read();
+        let mut monitor = Monitor::default();
+        let store = Store::load();
+        let devices = monitor.read(&store.bars, false);
         let app = App {
             controller,
             meter,
-            cpu,
+            monitor,
+            devices,
             samples: Samples::default(),
-            store: Store::load(),
+            store,
             last_tick: Instant::now(),
             ticks: 0,
             widget: None,
@@ -224,7 +237,7 @@ extern "system" fn widget_proc(window: HWND, message: u32, wparam: WPARAM, lpara
             let _ = unsafe { ReleaseCapture() };
             // The state is no longer borrowed here, the new window needs it.
             if press.flatten().is_some_and(|press| !press.dragging) {
-                let _ = statistics::open();
+                let _ = statistics::open(false);
             }
         }
         WM_CAPTURECHANGED => {
@@ -253,28 +266,21 @@ fn today_text(store: &Store) -> String {
 }
 
 fn show_menu() {
-    let Some((controller, today, warning, show_load, unit)) = with_app(|app| {
-        let store = &app.store;
-        (app.controller, today_text(store), save_warning(store), store.show_load, store.unit)
-    }) else {
+    let Some((controller, today, warning)) =
+        with_app(|app| (app.controller, today_text(&app.store), save_warning(&app.store)))
+    else {
         return;
     };
     // The state is no longer borrowed here, so the display keeps updating while the menu is open.
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
-        let autostart = autostart::is_enabled();
-        let check = |on| if on { MF_CHECKED } else { MF_UNCHECKED };
-        let version = HSTRING::from(concat!("TaskbarGauge ", env!("CARGO_PKG_VERSION")));
-        let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &version);
         let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &HSTRING::from(today));
         if let Some(warning) = warning {
             let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &HSTRING::from(warning));
         }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, MENU_STATISTICS, w!("Statistics"));
-        let _ = AppendMenuW(menu, MF_STRING | check(show_load), MENU_LOAD, w!("Show CPU and RAM"));
-        let _ = AppendMenuW(menu, MF_STRING | check(unit == SpeedUnit::Megabits), MENU_UNIT, w!("Show speed in Mbit/s"));
-        let _ = AppendMenuW(menu, MF_STRING | check(autostart), MENU_AUTOSTART, w!("Start with Windows"));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_SETTINGS, w!("Settings"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit"));
 
         // Without a foreground window the menu would not close when clicking elsewhere.
@@ -284,22 +290,9 @@ fn show_menu() {
         let choice = TrackPopupMenu(menu, flags, at.x, at.y, None, controller, None);
         let _ = DestroyMenu(menu);
         match choice.0 as usize {
-            MENU_STATISTICS => {
-                let _ = statistics::open();
+            choice @ (MENU_STATISTICS | MENU_SETTINGS) => {
+                let _ = statistics::open(choice == MENU_SETTINGS);
             }
-            MENU_LOAD => {
-                with_app(|app| {
-                    app.store.show_load = !show_load;
-                    app.store.save();
-                });
-            }
-            MENU_UNIT => {
-                with_app(|app| {
-                    app.store.unit = unit.other();
-                    app.store.save();
-                });
-            }
-            MENU_AUTOSTART => autostart::set(!autostart),
             MENU_QUIT => PostQuitMessage(0),
             _ => {}
         }

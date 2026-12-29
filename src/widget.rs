@@ -15,8 +15,8 @@ use crate::tooltip::Tooltip;
 const TOTAL_WIDTH: i32 = 88;
 const LINE_HEIGHT: i32 = 18;
 const FONT_SIZE: i32 = 13;
-const LOAD_WIDTH: i32 = 130; // CPU and RAM, to the left of the speeds
-const LOAD_LABEL: i32 = 32;
+const LOAD_WIDTH: i32 = 134; // two bars, one above the other, to the left of the speeds
+const LOAD_LABEL: i32 = 36;
 const LOAD_BAR: i32 = 46;
 const LOAD_BAR_HEIGHT: i32 = 6;
 const LOAD_PERCENT: i32 = 38;
@@ -29,6 +29,8 @@ pub struct Widget {
     window: HWND,
     taskbar: HWND,
     tooltip: Option<Tooltip>,
+    /// Number of columns with bars
+    columns: i32,
 }
 
 pub fn find_taskbar() -> Option<HWND> {
@@ -59,7 +61,7 @@ impl Widget {
                 0, 0, 0, 0, Some(taskbar), None, None, None,
             )?
         };
-        Ok(Self { window, taskbar, tooltip: Tooltip::new(window).ok() })
+        Ok(Self { window, taskbar, tooltip: Tooltip::new(window).ok(), columns: 0 })
     }
 
     pub fn set_tooltip(&mut self, text: String) {
@@ -77,8 +79,7 @@ impl Widget {
     }
 
     fn width(&self, store: &Store) -> i32 {
-        let load = if store.show_load { LOAD_WIDTH } else { 0 };
-        self.scaled(load + store.unit.column_width() + TOTAL_WIDTH)
+        self.scaled(self.columns * LOAD_WIDTH + store.unit.column_width() + TOTAL_WIDTH)
     }
 
     /// Places the display to the left of the notification area (arrow, icons, clock).
@@ -93,8 +94,9 @@ impl Widget {
         }
     }
 
-    /// `load`: CPU and memory, from 0.0 to 1.0
-    pub fn render(&self, speeds: Speed, load: [f64; 2], store: &Store) {
+    /// `loads`: name and value of each bar, from 0.0 to 1.0
+    pub fn render(&mut self, speeds: Speed, loads: &[(&str, f64)], store: &Store) {
+        self.columns = (loads.len() as i32 + 1) / 2;
         let Some(bar) = rect(self.taskbar) else { return };
         let (width, height) = (self.width(store), bar.bottom - bar.top);
         if width <= 0 || height <= 0 {
@@ -112,18 +114,18 @@ impl Widget {
             (size(store.today.total()), cell(split, width, 1), DT_CENTER),
         ];
         let mut bars = Vec::new();
-        if store.show_load {
-            for (row, (name, load)) in ["CPU", "RAM"].into_iter().zip(load).enumerate() {
-                let area = cell(0, left, row as i32);
-                let (start, length) = (self.scaled(LOAD_LABEL), self.scaled(LOAD_BAR));
-                let number = RECT { left: start + length, right: start + length + self.scaled(LOAD_PERCENT), ..area };
-                texts.push((name.to_string(), area, DT_LEFT));
-                texts.push((format!("{:.0}%", load * 100.0), number, DT_RIGHT));
-                let top = area.top + (line - self.scaled(LOAD_BAR_HEIGHT)) / 2;
-                let bar = |width| RECT { left: start, top, right: start + width, bottom: top + self.scaled(LOAD_BAR_HEIGHT) };
-                bars.push((bar(length), BAR_EMPTY));
-                bars.push((bar((load * f64::from(length)).round() as i32), BAR_FILLED));
-            }
+        for (index, (name, load)) in (0..).zip(loads) {
+            let column = self.scaled(index / 2 * LOAD_WIDTH);
+            let start = column + self.scaled(LOAD_LABEL);
+            let area = cell(column, start, index % 2);
+            let length = self.scaled(LOAD_BAR);
+            let number = RECT { left: start + length, right: start + length + self.scaled(LOAD_PERCENT), ..area };
+            texts.push((name.to_string(), area, DT_LEFT));
+            texts.push((format!("{:.0}%", load * 100.0), number, DT_RIGHT));
+            let top = area.top + (line - self.scaled(LOAD_BAR_HEIGHT)) / 2;
+            let bar = |width| RECT { left: start, top, right: start + width, bottom: top + self.scaled(LOAD_BAR_HEIGHT) };
+            bars.push((bar(length), BAR_EMPTY));
+            bars.push((bar((load * f64::from(length)).round() as i32), BAR_FILLED));
         }
         self.place(store);
         self.draw(width, height, &texts, &bars);
@@ -241,13 +243,6 @@ impl SpeedUnit {
         match self {
             Self::Megabytes => "MB/s",
             Self::Megabits => "Mbit/s",
-        }
-    }
-
-    pub fn other(self) -> Self {
-        match self {
-            Self::Megabytes => Self::Megabits,
-            Self::Megabits => Self::Megabytes,
         }
     }
 

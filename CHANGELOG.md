@@ -6,6 +6,19 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Settings page in the statistics window, opened with the gear at the bottom right or from
+  the context menu. It also shows the version, a link to the project page and a button that
+  opens the folder with the data.
+- Bars for the load of GPUs and disks. Every device can be switched on and off by itself,
+  including CPU and RAM.
+
+### Changed
+
+- The options and the version have moved from the context menu to the settings page.
+- The unit of the speeds is chosen with a switch between MB/s and Mbit/s.
+
 ## [0.5.0] - 2026-12-29
 
 ### Added

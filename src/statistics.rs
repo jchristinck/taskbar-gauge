@@ -1,5 +1,5 @@
 //! Statistics window: traffic per day and month as tables with bars or as charts, below
-//! them the speed of the last five minutes.
+//! them the speed of the last five minutes. The gear switches to the settings (settings.rs).
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
@@ -11,6 +11,7 @@ use windows::core::{BOOL, Error, PCWSTR, Result, w};
 
 use crate::chart::{self, SAMPLES, Samples};
 use crate::history::{self, Comparison, Row, Traffic};
+use crate::settings;
 use crate::store::Store;
 use crate::widget::{MB, SpeedUnit, size, uses_light_theme};
 use crate::{App, with_app};
@@ -22,21 +23,21 @@ const DAYS: i64 = 14;
 const MONTHS: i64 = 12;
 
 // Sizes in pixels at 100 % scaling
-const MARGIN: i32 = 24;
+pub const MARGIN: i32 = 24;
 const PANEL_GAP: i32 = 44;
 const LABEL_WIDTH: i32 = 104;
 const BAR_WIDTH: i32 = 120;
 const VALUE_WIDTH: i32 = 82;
-const PANEL_WIDTH: i32 = LABEL_WIDTH + BAR_WIDTH + 3 * VALUE_WIDTH;
-const ROW_HEIGHT: i32 = 22;
+pub const PANEL_WIDTH: i32 = LABEL_WIDTH + BAR_WIDTH + 3 * VALUE_WIDTH;
+pub const ROW_HEIGHT: i32 = 22;
 const BAR_HEIGHT: i32 = 10;
 const HEAD_HEIGHT: i32 = 60; // title and column headers
 const WIDTH: i32 = 2 * MARGIN + 2 * PANEL_WIDTH + PANEL_GAP;
-const MONTHS_LEFT: i32 = MARGIN + PANEL_WIDTH + PANEL_GAP;
-const ROWS_TOP: i32 = MARGIN + HEAD_HEIGHT;
+pub const MONTHS_LEFT: i32 = MARGIN + PANEL_WIDTH + PANEL_GAP;
+pub const ROWS_TOP: i32 = MARGIN + HEAD_HEIGHT;
 const BUTTON_TOP: i32 = MARGIN - 3; // "Table" and "Chart" next to the title
 const BUTTON_WIDTH: i32 = 50;
-const BUTTON_HEIGHT: i32 = 20;
+pub const BUTTON_HEIGHT: i32 = 20;
 const PLOT_TOP: i32 = ROWS_TOP + ROW_HEIGHT + 12; // below the values of one period
 const PLOT_WIDTH: i32 = 406; // the rest of the panel is for the axis labels
 const SUMMARY_GAP: i32 = 6; // between the rows and their total
@@ -47,11 +48,33 @@ const CHART_HEIGHT: i32 = 80;
 const SAMPLE_WIDTH: i32 = 3;
 const CHART_WIDTH: i32 = SAMPLES as i32 * SAMPLE_WIDTH; // the rest of the width is for the axis labels
 const HINT_TOP: i32 = CHART_TOP + CHART_HEIGHT + ROW_HEIGHT + 6;
-const HEIGHT: i32 = HINT_TOP + ROW_HEIGHT + 10;
+pub const HEIGHT: i32 = HINT_TOP + ROW_HEIGHT + 10;
+const GEAR_SIZE: i32 = 32;
+const GEAR_LEFT: i32 = WIDTH - MARGIN - GEAR_SIZE;
+const GEAR_TOP: i32 = HINT_TOP - 6;
+
+/// What a click in the window can do
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Target {
+    /// Panel (0: days, 1: months) and whether to show it as a chart
+    View(usize, bool),
+    /// Months before the current one
+    Month(i64),
+    Settings,
+    Back,
+    /// Position in the list of devices
+    Bar(usize),
+    Unit(SpeedUnit),
+    Autostart,
+    Repository,
+    DataFolder,
+}
 
 /// The open window and how far each table is scrolled back in time
 pub struct View {
     pub window: HWND,
+    /// Shows the settings instead of the statistics
+    pub settings: bool,
     days_back: i64,
     months_back: i64,
     /// Rest of a wheel movement that is too small for a whole row (touchpads)
@@ -78,12 +101,12 @@ fn scrolled(position: i64, rows: i64, recorded: i64, visible: i64) -> i64 {
     position.saturating_add(rows).clamp(0, (recorded - visible).max(0))
 }
 
-struct Colors {
-    background: u32,
-    text: u32,
-    muted: u32,
-    line: u32,
-    down: u32,
+pub struct Colors {
+    pub background: u32,
+    pub text: u32,
+    pub muted: u32,
+    pub line: u32,
+    pub down: u32,
     up: u32,
 }
 
@@ -106,10 +129,24 @@ pub fn register_class(instance: HINSTANCE) -> Result<()> {
     }
 }
 
+/// Shows the settings or the statistics in the open window.
+fn show_page(window: HWND, settings: bool) {
+    with_view(|view, _| view.settings = settings);
+    if settings {
+        with_app(App::list_devices);
+    }
+    let title = if settings { w!("TaskbarGauge – Settings") } else { w!("TaskbarGauge – Statistics") };
+    unsafe {
+        let _ = SetWindowTextW(window, title);
+        let _ = InvalidateRect(Some(window), None, false);
+    }
+}
+
 /// Opens the window at the bottom right or brings the open one to the front.
-pub fn open() -> Result<()> {
+pub fn open(settings: bool) -> Result<()> {
     unsafe {
         if let Some(window) = with_app(|app| app.statistics.as_ref().map(|view| view.window)).flatten() {
+            show_page(window, settings);
             let _ = ShowWindow(window, SW_RESTORE);
             let _ = SetForegroundWindow(window);
             return Ok(());
@@ -121,9 +158,10 @@ pub fn open() -> Result<()> {
         let (x, y) = ((area.right - width - 12).max(area.left), (area.bottom - height - 12).max(area.top));
 
         let window = CreateWindowExW(
-            WINDOW_EX_STYLE(0), CLASS, w!("TaskbarGauge – Statistics"), STYLE, x, y, width, height, None, None, None, None,
+            WINDOW_EX_STYLE(0), CLASS, None, STYLE, x, y, width, height, None, None, None, None,
         )?;
-        with_app(|app| app.statistics = Some(View { window, days_back: 0, months_back: 0, wheel: 0 }));
+        with_app(|app| app.statistics = Some(View { window, settings, days_back: 0, months_back: 0, wheel: 0 }));
+        show_page(window, settings);
         let dark = BOOL::from(!uses_light_theme(w!("AppsUseLightTheme")));
         let _ = DwmSetWindowAttribute(
             window, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const dark).cast(), size_of::<BOOL>() as u32,
@@ -179,7 +217,13 @@ extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lpara
             }
             WM_ERASEBKGND => return LRESULT(1), // WM_PAINT fills the whole area
             WM_KEYDOWN => {
+                let settings = shows_settings();
                 let rows = match VIRTUAL_KEY(wparam.0 as u16) {
+                    VK_ESCAPE if settings => {
+                        show_page(window, false);
+                        return LRESULT(0);
+                    }
+                    _ if settings => return LRESULT(0),
                     VK_ESCAPE => {
                         let _ = DestroyWindow(window);
                         return LRESULT(0);
@@ -195,7 +239,7 @@ extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lpara
                 with_view(|view, store| view.scroll_days(store, rows));
                 let _ = InvalidateRect(Some(window), None, false);
             }
-            WM_MOUSEWHEEL => {
+            WM_MOUSEWHEEL if !shows_settings() => {
                 let over_months = mouse(window).0 >= MONTHS_LEFT - PANEL_GAP / 2;
                 with_view(|view, store| {
                     view.wheel -= (wparam.0 >> 16) as i16 as i32 * 3; // three rows per notch
@@ -206,24 +250,28 @@ extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lpara
                 let _ = InvalidateRect(Some(window), None, false);
             }
             WM_MOUSEMOVE => {
-                // Only the values under the mouse depend on its position.
+                // Values and highlights depend on the position of the mouse.
                 let _ = InvalidateRect(Some(window), None, false);
             }
             WM_LBUTTONDOWN => {
-                if let Some((panel, chart)) = button_at(mouse(window)) {
-                    with_app(|app| {
-                        app.store.charts[panel] = chart;
-                        app.store.save();
-                    });
-                    let _ = InvalidateRect(Some(window), None, false);
-                } else if let Some(month) = month_under_mouse(window) {
-                    with_view(|view, store| view.jump_to_month(store, month));
-                    let _ = InvalidateRect(Some(window), None, false);
+                match target_under_mouse(window) {
+                    Some(Target::View(panel, chart)) => {
+                        with_app(|app| {
+                            app.store.charts[panel] = chart;
+                            app.store.save();
+                        });
+                    }
+                    Some(Target::Month(month)) => {
+                        with_view(|view, store| view.jump_to_month(store, month));
+                    }
+                    Some(Target::Settings) => show_page(window, true),
+                    Some(Target::Back) => show_page(window, false),
+                    Some(target) => settings::apply(target),
+                    None => {}
                 }
+                let _ = InvalidateRect(Some(window), None, false);
             }
-            WM_SETCURSOR if lparam.0 as u32 & 0xFFFF == HTCLIENT
-                && (button_at(mouse(window)).is_some() || month_under_mouse(window).is_some()) =>
-            {
+            WM_SETCURSOR if lparam.0 as u32 & 0xFFFF == HTCLIENT && target_under_mouse(window).is_some() => {
                 if let Ok(hand) = LoadCursorW(None, IDC_HAND) {
                     SetCursor(Some(hand));
                 }
@@ -251,6 +299,10 @@ fn with_view<R>(f: impl FnOnce(&mut View, &Store) -> R) -> Option<R> {
     with_app(|app| app.statistics.as_mut().map(|view| f(view, &app.store))).flatten()
 }
 
+fn shows_settings() -> bool {
+    with_view(|view, _| view.settings).unwrap_or(false)
+}
+
 /// Mouse position in the window at 100 % scaling
 fn mouse(window: HWND) -> (i32, i32) {
     let mut point = POINT::default();
@@ -262,14 +314,26 @@ fn mouse(window: HWND) -> (i32, i32) {
     }
 }
 
-/// The month under the mouse, counted back from the current one, if it has records.
-fn month_under_mouse(window: HWND) -> Option<i64> {
+fn target_under_mouse(window: HWND) -> Option<Target> {
     let mouse = mouse(window);
+    if shows_settings() {
+        return with_app(|app| settings::target_at(mouse, app.devices.len())).flatten();
+    }
     with_view(|view, store| {
+        if gear_at(mouse) {
+            return Some(Target::Settings);
+        }
+        if let Some((panel, chart)) = button_at(mouse) {
+            return Some(Target::View(panel, chart));
+        }
         let month = view.months_back + row_at(MONTHS_LEFT, MONTHS as i32, store.charts[1], mouse)? as i64;
-        store.last_months(month, 1)[0].traffic.map(|_| month)
+        store.last_months(month, 1)[0].traffic.map(|_| Target::Month(month)) // only months with records
     })
     .flatten()
+}
+
+fn gear_at((x, y): (i32, i32)) -> bool {
+    (GEAR_LEFT..GEAR_LEFT + GEAR_SIZE).contains(&x) && (GEAR_TOP..GEAR_TOP + GEAR_SIZE).contains(&y)
 }
 
 /// The chart column under the mouse, in seconds before now
@@ -361,33 +425,35 @@ unsafe fn draw_buffered(window: HWND, screen: HDC, [days, months]: &[Table; 2], 
         let old_bitmap = SelectObject(dc, bitmap.into());
         let scale = scale(window);
         let colors = if uses_light_theme(w!("AppsUseLightTheme")) { &LIGHT } else { &DARK };
-        let canvas = Canvas { dc, scale, colors, text: font(scale, 13, w!("Segoe UI")), title: font(scale, 16, w!("Segoe UI Semibold")) };
+        let canvas = Canvas {
+            dc,
+            scale,
+            colors,
+            text: font(scale, 13, w!("Segoe UI")),
+            title: font(scale, 16, w!("Segoe UI Semibold")),
+            icons: font(scale, 14, w!("Segoe MDL2 Assets")),
+            gear: font(scale, 20, w!("Segoe MDL2 Assets")),
+        };
         let old_font = SelectObject(dc, canvas.text.into());
         SetBkMode(dc, TRANSPARENT);
 
         let brush = CreateSolidBrush(colorref(colors.background));
         FillRect(dc, &area, brush);
         let _ = DeleteObject(brush.into());
-        for (left, table, chart) in [(MARGIN, days, app.store.charts[0]), (MONTHS_LEFT, months, app.store.charts[1])] {
-            canvas.panel(left, table, chart);
-            if chart {
-                canvas.columns(left, &table.rows, row_at(left, table.rows.len() as i32, true, mouse(window)));
-            } else {
-                canvas.rows(left, &table.rows);
-            }
+        let mouse = mouse(window);
+        if app.statistics.as_ref().is_some_and(|view| view.settings) {
+            settings::draw(&canvas, &app.store, &app.devices, settings::target_at(mouse, app.devices.len()));
+        } else {
+            canvas.statistics(days, months, app, mouse);
         }
-        if let Some(comparison) = app.store.month_comparison() {
-            canvas.comparison(&comparison);
-        }
-        canvas.speeds(&app.samples, app.store.unit, second_at(mouse(window)));
-        let hint = "Scroll to go back in time. Click a month to see its days. Home returns to today.";
-        canvas.write(MARGIN, HINT_TOP, WIDTH - 2 * MARGIN, hint, colors.muted, DT_LEFT);
         let _ = BitBlt(screen, 0, 0, area.right, area.bottom, Some(dc), 0, 0, SRCCOPY);
 
         SelectObject(dc, old_font);
         SelectObject(dc, old_bitmap);
         let _ = DeleteObject(canvas.text.into());
         let _ = DeleteObject(canvas.title.into());
+        let _ = DeleteObject(canvas.icons.into());
+        let _ = DeleteObject(canvas.gear.into());
         let _ = DeleteObject(bitmap.into());
         let _ = DeleteDC(dc);
     }
@@ -403,33 +469,50 @@ unsafe fn font(scale: i32, height: i32, name: PCWSTR) -> HFONT {
 }
 
 /// Drawing surface. All sizes are given for 100 % scaling and converted here.
-struct Canvas {
+pub struct Canvas {
     dc: HDC,
     scale: i32,
-    colors: &'static Colors,
+    pub colors: &'static Colors,
     text: HFONT,
     title: HFONT,
+    icons: HFONT,
+    gear: HFONT,
 }
 
 impl Canvas {
+    unsafe fn statistics(&self, days: &Table, months: &Table, app: &App, mouse: (i32, i32)) {
+        unsafe {
+            for (left, table, chart) in [(MARGIN, days, app.store.charts[0]), (MONTHS_LEFT, months, app.store.charts[1])] {
+                self.panel(left, table, chart);
+                if chart {
+                    self.columns(left, &table.rows, row_at(left, table.rows.len() as i32, true, mouse));
+                } else {
+                    self.rows(left, &table.rows);
+                }
+            }
+            if let Some(comparison) = app.store.month_comparison() {
+                self.comparison(&comparison);
+            }
+            self.speeds(&app.samples, app.store.unit, second_at(mouse));
+            let hint = "Scroll to go back in time. Click a month to see its days. Home returns to today.";
+            self.write(MARGIN, HINT_TOP, GEAR_LEFT - MARGIN, hint, self.colors.muted, DT_LEFT);
+            self.fill(GEAR_LEFT, GEAR_TOP, GEAR_SIZE, GEAR_SIZE, self.colors.line);
+            if !gear_at(mouse) {
+                self.fill(GEAR_LEFT + 1, GEAR_TOP + 1, GEAR_SIZE - 2, GEAR_SIZE - 2, self.colors.background);
+            }
+            SelectObject(self.dc, self.gear.into());
+            self.write(GEAR_LEFT, GEAR_TOP + (GEAR_SIZE - ROW_HEIGHT) / 2, GEAR_SIZE, "\u{E713}", self.colors.text, DT_CENTER);
+            SelectObject(self.dc, self.text.into());
+        }
+    }
+
     /// Everything that the table and the chart have in common
     unsafe fn panel(&self, x: i32, table: &Table, chart: bool) {
         let (colors, rows) = (self.colors, &table.rows);
         let column = |index| value_column(x, index);
         unsafe {
-            SelectObject(self.dc, self.title.into());
-            self.write(x, MARGIN - 4, PANEL_WIDTH, &table.title, colors.text, DT_LEFT);
-            SelectObject(self.dc, self.text.into());
-            self.fill(button_left(x, 0) - 1, BUTTON_TOP - 1, 2 * BUTTON_WIDTH + 2, BUTTON_HEIGHT + 2, colors.line);
-            for (index, name) in ["Table", "Chart"].into_iter().enumerate() {
-                let left = button_left(x, index as i32);
-                let active = chart == (index == 1);
-                if !active {
-                    self.fill(left, BUTTON_TOP, BUTTON_WIDTH, BUTTON_HEIGHT, colors.background);
-                }
-                let color = if active { colors.text } else { colors.muted };
-                self.write(left, BUTTON_TOP - 1, BUTTON_WIDTH, name, color, DT_CENTER);
-            }
+            self.heading(x, MARGIN - 4, PANEL_WIDTH, &table.title);
+            self.buttons(button_left(x, 0), BUTTON_TOP, BUTTON_WIDTH, ["Table", "Chart"], usize::from(chart));
 
             // The column headers double as the legend of the bars.
             let head = MARGIN + 28;
@@ -545,9 +628,7 @@ impl Canvas {
         let (right, bottom) = (MARGIN + CHART_WIDTH, CHART_TOP + CHART_HEIGHT);
         let axis_max = samples.axis_max(unit);
         unsafe {
-            SelectObject(self.dc, self.title.into());
-            self.write(MARGIN, SPEED_TOP, PANEL_WIDTH, "Speed", colors.text, DT_LEFT);
-            SelectObject(self.dc, self.text.into());
+            self.heading(MARGIN, SPEED_TOP, PANEL_WIDTH, "Speed");
             if let Some((second, sample)) = second.and_then(|second| Some((second, samples.get(second)?))) {
                 let values = match sample {
                     Some(speed) => format!("{second} s ago: ↓ {}   ↑ {}", unit.format(speed.down), unit.format(speed.up)),
@@ -594,7 +675,40 @@ impl Canvas {
         RECT { left, top, right: self.scaled(x + width), bottom: top + self.scaled(height).max(1) }
     }
 
-    unsafe fn fill(&self, x: i32, y: i32, width: i32, height: i32, color: u32) {
+    /// Two buttons side by side, one of which is active
+    pub unsafe fn buttons(&self, x: i32, y: i32, width: i32, names: [&str; 2], active: usize) {
+        let colors = self.colors;
+        unsafe {
+            self.fill(x - 1, y - 1, 2 * width + 2, BUTTON_HEIGHT + 2, colors.line);
+            for (index, name) in names.into_iter().enumerate() {
+                let left = x + index as i32 * width;
+                if index != active {
+                    self.fill(left, y, width, BUTTON_HEIGHT, colors.background);
+                }
+                let color = if index == active { colors.text } else { colors.muted };
+                self.write(left, y - 1, width, name, color, DT_CENTER);
+            }
+        }
+    }
+
+    pub unsafe fn heading(&self, x: i32, y: i32, width: i32, text: &str) {
+        unsafe {
+            SelectObject(self.dc, self.title.into());
+            self.write(x, y, width, text, self.colors.text, DT_LEFT);
+            SelectObject(self.dc, self.text.into());
+        }
+    }
+
+    /// `icon`: a character of the icon font of Windows
+    pub unsafe fn icon(&self, x: i32, y: i32, width: i32, icon: char, color: u32) {
+        unsafe {
+            SelectObject(self.dc, self.icons.into());
+            self.write(x, y, width, &icon.to_string(), color, DT_CENTER);
+            SelectObject(self.dc, self.text.into());
+        }
+    }
+
+    pub unsafe fn fill(&self, x: i32, y: i32, width: i32, height: i32, color: u32) {
         unsafe {
             let brush = CreateSolidBrush(colorref(color));
             FillRect(self.dc, &self.area(x, y, width, height), brush);
@@ -602,7 +716,7 @@ impl Canvas {
         }
     }
 
-    unsafe fn write(&self, x: i32, y: i32, width: i32, text: &str, color: u32, align: DRAW_TEXT_FORMAT) {
+    pub unsafe fn write(&self, x: i32, y: i32, width: i32, text: &str, color: u32, align: DRAW_TEXT_FORMAT) {
         let mut text: Vec<u16> = text.encode_utf16().collect();
         unsafe {
             SetTextColor(self.dc, colorref(color));
@@ -709,6 +823,12 @@ mod tests {
             assert_eq!(button_at((left, BUTTON_TOP)), None);
         }
         assert_eq!(button_at((button_left(MARGIN, 0), BUTTON_TOP - 1)), None);
+    }
+
+    #[test]
+    fn gear_overlaps_nothing_else() {
+        assert!(gear_at((GEAR_LEFT, GEAR_TOP)) && !gear_at((GEAR_LEFT - 1, GEAR_TOP)));
+        assert!(GEAR_TOP >= CHART_TOP + CHART_HEIGHT && GEAR_TOP + GEAR_SIZE <= HEIGHT);
     }
 
     #[test]

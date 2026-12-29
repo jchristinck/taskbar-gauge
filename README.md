@@ -1,14 +1,15 @@
 # TaskbarGauge
 
-A small Windows program that shows upload, download, today's total traffic and the CPU
-and RAM load (bar and percentage) in the taskbar, to the left of the notification area.
+A small Windows program that shows upload, download, today's total traffic and the load of
+CPU, RAM, GPUs and disks (bar and percentage) in the taskbar, to the left of the
+notification area.
 Written in Rust.
 
 ![Display in the taskbar](docs/display.png)
 
 ![Statistics window](docs/statistics.png)
 
-The program opens no network connection and needs no admin rights. It reads the
+The program itself opens no network connection and needs no admin rights. It reads the
 byte counters and the load figures of Windows once per second.
 
 ## Usage
@@ -17,8 +18,10 @@ byte counters and the load figures of Windows once per second.
 - **Drag with the left mouse button:** move the display sideways.
 - **Point at the display:** today's upload and download, today's highest speeds and
   the total of this month.
-- **Right-click:** version, today's upload and download, "Statistics", "Show CPU
-  and RAM", "Show speed in Mbit/s", "Start with Windows", "Quit".
+- **Right-click:** today's upload and download, "Statistics", "Settings", "Quit".
+- **Settings:** also behind the gear at the bottom right of the statistics. Start with
+  Windows, speed in MB/s or Mbit/s, a bar for each device (CPU, RAM, every GPU and disk),
+  version, project page and data folder. Changes apply immediately. The arrow or Esc leads back to the statistics.
 - **Statistics:** traffic of the last 14 days and the last 12 months. A dash means
   nothing was recorded for that period. Older data: mouse wheel (over either table),
   arrow keys, Page Up/Down, or a click on a month. Home returns to today, Esc closes
@@ -77,13 +80,18 @@ in `target\debug`.
 - 1 MB is 1024 × 1024 bytes. 1 Mbit is 1,000,000 bits, as internet providers count.
 - CPU load is the share of time all cores together were busy. Task Manager also
   considers the clock speed, so its number can differ.
+- GPU load is the load of the busiest engine (3D, copy, video, ...), all programs together.
+- Disk load is the share of time the disk was busy, not the space in use.
+- GPUs and disks are only queried while one of them has a bar or the settings are open. A
+  selected disk that is not connected has no bar until it is back.
 
 ## What is stored
 
 - `taskbar-gauge.txt` next to the EXE: date, upload and download in bytes, distance
-  to the notification area in pixels, whether CPU and RAM are shown (1 or 0), whether
+  to the notification area in pixels, whether CPU or RAM is shown (1 or 0, for older versions), whether
   speeds are shown in Mbit/s (1 or 0), today's highest upload and download speed in bytes
-  per second, whether days and months are shown as a chart (1 or 0 each). Saved every minute, after changes and on exit.
+  per second, whether days and months are shown as a chart (1 or 0 each), names
+  of the devices with a bar. Saved every minute, after changes and on exit.
 - `taskbar-gauge-history.csv` next to the EXE: one line per finished day with upload and
   download in bytes. Written when the day changes.
 - `taskbar-gauge.bak` and `taskbar-gauge-history.bak`: the previous version of each file.
@@ -109,12 +117,14 @@ in `target\debug`.
 | `src/main.rs` | Program flow, one-second timer, mouse and menu |
 | `src/meter.rs` | Byte counters of the network adapters |
 | `src/load.rs` | CPU and memory load |
+| `src/devices.rs` | List of devices for the bars, load of GPUs and disks |
 | `src/widget.rs` | Window in the taskbar, drawing |
 | `src/tooltip.rs` | Tooltip of the display |
 | `src/files.rs` | Reads and replaces files safely, keeps backups |
 | `src/store.rs` | Saves today's traffic and the settings |
 | `src/history.rs` | Traffic of past days, totals per day and month |
 | `src/statistics.rs` | Statistics window |
+| `src/settings.rs` | Settings page of the statistics window |
 | `src/chart.rs` | Speed samples of the last five minutes, axis of the charts |
 | `src/autostart.rs` | Autostart entry |
 | `build.rs` | Embeds the manifest and the icon into the EXE |
