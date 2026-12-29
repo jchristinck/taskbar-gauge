@@ -6,6 +6,8 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-29
+
 ### Added
 
 - The bars in the taskbar turn yellow from 70 % and red from 90 %.
