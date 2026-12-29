@@ -226,7 +226,7 @@ pub fn uses_light_theme(name: PCWSTR) -> bool {
     result.0 == 0 && value == 1
 }
 
-const MB: f64 = 1024.0 * 1024.0;
+pub const MB: f64 = 1024.0 * 1024.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum SpeedUnit {

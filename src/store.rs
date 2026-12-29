@@ -1,4 +1,4 @@
-//! Today's traffic and the position, stored as one line of text: date;up;down;offset;load;unit;peak up;peak down
+//! Today's traffic and the position, stored as one line of text: date;up;down;offset;load;unit;peak up;peak down;day chart;month chart
 //! When the day changes, the finished day moves to the history (history.rs).
 
 use std::path::{Path, PathBuf};
@@ -19,6 +19,8 @@ pub struct Store {
     /// Whether the display shows the bars for CPU and RAM
     pub show_load: bool,
     pub unit: SpeedUnit,
+    /// Whether the statistics show the days and the months as a chart instead of a table
+    pub charts: [bool; 2],
     /// Name of the file that could not be written at the last attempt
     pub unsaved: Option<String>,
     /// The state file could not be read. It is kept as a backup before a new one is written.
@@ -52,6 +54,7 @@ impl Store {
             offset: i32::try_from(number(3)).unwrap_or(0),
             show_load: parts.get(4) != Some(&"0"),
             unit: if parts.get(5) == Some(&"1") { SpeedUnit::Megabits } else { SpeedUnit::Megabytes },
+            charts: [8, 9].map(|i| parts.get(i) == Some(&"1")),
             unsaved: None,
             damaged: false,
             history,
@@ -124,7 +127,8 @@ impl Store {
     fn to_line(&self) -> String {
         let (load, unit) = (u8::from(self.show_load), u8::from(self.unit == SpeedUnit::Megabits));
         let (peak_up, peak_down) = (self.peak.up.round() as u64, self.peak.down.round() as u64);
-        format!("{};{};{};{};{load};{unit};{peak_up};{peak_down}", self.day, self.today.up, self.today.down, self.offset)
+        let [days, months] = self.charts.map(u8::from);
+        format!("{};{};{};{};{load};{unit};{peak_up};{peak_down};{days};{months}", self.day, self.today.up, self.today.down, self.offset)
     }
 }
 
@@ -160,10 +164,10 @@ mod tests {
     fn saves_and_loads_the_same_day() {
         let store = parse("2026-01-02;5;7;30", "2026-01-02");
         assert_eq!((store.today, store.offset), (Traffic { up: 5, down: 7 }, 30));
-        assert_eq!(store.to_line(), "2026-01-02;5;7;30;1;0;0;0"); // the last four fields are optional
-        let changed = parse("2026-01-02;5;7;30;0;1;8;9", "2026-01-02");
-        assert_eq!((changed.show_load, changed.unit), (false, SpeedUnit::Megabits));
-        assert_eq!(changed.to_line(), "2026-01-02;5;7;30;0;1;8;9");
+        assert_eq!(store.to_line(), "2026-01-02;5;7;30;1;0;0;0;0;0"); // the last six fields are optional
+        let changed = parse("2026-01-02;5;7;30;0;1;8;9;0;1", "2026-01-02");
+        assert_eq!((changed.show_load, changed.unit, changed.charts), (false, SpeedUnit::Megabits, [false, true]));
+        assert_eq!(changed.to_line(), "2026-01-02;5;7;30;0;1;8;9;0;1");
         assert_eq!(store.history, History::default());
     }
 
@@ -195,7 +199,7 @@ mod tests {
         fs::create_dir_all(&folder).unwrap();
         store.save_to(&state, &history);
         assert_eq!(store.unsaved, None);
-        assert_eq!(fs::read_to_string(&state).unwrap(), "2026-01-03;0;0;30;1;0;0;0");
+        assert_eq!(fs::read_to_string(&state).unwrap(), "2026-01-03;0;0;30;1;0;0;0;0;0");
         assert!(fs::read_to_string(&history).unwrap().contains("2026-01-02;5;7"));
         fs::remove_dir_all(&folder).unwrap();
     }

@@ -50,17 +50,26 @@ impl Samples {
 
     /// Upper end of the axis in the given unit: the next round number above the highest sample
     pub fn axis_max(&self, unit: SpeedUnit) -> f64 {
-        let highest = self.iter().flatten().map(|speed| unit.convert(speed.up + speed.down)).fold(0.0, f64::max);
-        let mut decade = 0.1;
-        loop {
-            for step in [1.0, 2.0, 5.0] {
-                if highest <= decade * step {
-                    return decade * step;
-                }
-            }
-            decade *= 10.0;
-        }
+        round_up(self.iter().flatten().map(|speed| unit.convert(speed.up + speed.down)).fold(0.0, f64::max))
     }
+}
+
+/// The next number of the kind 0.1, 0.2, 0.3, 0.4, 0.5, 1, 2, 3, ...
+pub fn round_up(value: f64) -> f64 {
+    let mut decade = 0.1;
+    loop {
+        for step in [1.0, 2.0, 3.0, 4.0, 5.0] {
+            if value <= decade * step {
+                return decade * step;
+            }
+        }
+        decade *= 10.0;
+    }
+}
+
+/// Text next to a line of the axis
+pub fn axis_label(value: f64, unit: &str) -> String {
+    if value == 0.0 { "0".to_string() } else { format!("{} {unit}", (value * 100.0).round() / 100.0) }
 }
 
 /// Height of a value in pixels on an axis up to `axis_max`
@@ -106,11 +115,12 @@ mod tests {
 
     #[test]
     fn axis_ends_at_a_round_number() {
-        for (highest, expected) in [(0.0, 0.1), (0.15, 0.2), (0.9, 1.0), (13.0, 20.0), (112.0, 200.0)] {
+        for (highest, expected) in [(0.0, 0.1), (0.15, 0.2), (0.9, 1.0), (13.0, 20.0), (26.0, 30.0), (301.0, 400.0)] {
             let mut samples = Samples::default();
             samples.push(Speed { up: 0.0, down: highest * MB }, 1.0);
             assert!((samples.axis_max(SpeedUnit::Megabytes) - expected).abs() < 1e-9, "{highest}");
         }
         assert_eq!(height(5.0, 10.0, 80), 40);
+        assert_eq!([0.0, 0.05, 2.5, 200.0].map(|value| axis_label(value, "GB")), ["0", "0.05 GB", "2.5 GB", "200 GB"]);
     }
 }

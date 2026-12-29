@@ -116,7 +116,9 @@ pub struct History {
 #[derive(Debug, PartialEq)]
 pub struct Row {
     pub label: String,
-    /// The same with the year, for headings
+    /// Day of the month or name of the month, for the chart
+    pub short: String,
+    /// The same as `label` with the year, for headings
     pub period: String,
     pub traffic: Option<Traffic>,
 }
@@ -250,7 +252,7 @@ impl History {
                     _ => format!("{} {} {}", date.weekday(), date.day, &MONTHS[date.month as usize - 1][..3]),
                 };
                 let period = format!("{} {} {}", date.day, &MONTHS[date.month as usize - 1][..3], date.year);
-                Row { label, period, traffic: if back == 0 { Some(current) } else { self.get(date) } }
+                Row { label, short: date.day.to_string(), period, traffic: if back == 0 { Some(current) } else { self.get(date) } }
             })
             .collect()
     }
@@ -268,7 +270,7 @@ impl History {
                     }
                 }
                 let label = format!("{} {year}", MONTHS[month as usize - 1]);
-                Row { period: label.clone(), label, traffic }
+                Row { period: label.clone(), label, short: MONTHS[month as usize - 1][..3].to_string(), traffic }
             })
             .collect()
     }
@@ -372,6 +374,7 @@ mod tests {
         let rows = history.last_days(date("2026-01-01"), Traffic { up: 9, down: 9 }, 0, 4);
         let labels: Vec<_> = rows.iter().map(|row| row.label.as_str()).collect();
         assert_eq!(labels, ["Today", "Yesterday", "Tue 30 Dec", "Mon 29 Dec"]);
+        assert_eq!((rows[0].short.as_str(), rows[1].short.as_str()), ("1", "31"));
         assert_eq!(rows[0].traffic, Some(Traffic { up: 9, down: 9 }));
         assert_eq!(rows[2].traffic, Some(Traffic { up: 3, down: 4 }));
         assert_eq!(rows[3].traffic, None);
@@ -417,6 +420,7 @@ mod tests {
         let history = History::parse("2025-11-30;100;100\n2025-12-01;1;2\n2025-12-31;3;4\n2026-01-01;5;6");
         let rows = history.last_months(date("2026-01-02"), Traffic { up: 10, down: 20 }, 0, 4);
         assert_eq!((rows[0].label.as_str(), rows[0].traffic), ("January 2026", Some(Traffic { up: 15, down: 26 })));
+        assert_eq!(rows[1].short, "Dec");
         assert_eq!((rows[1].label.as_str(), rows[1].traffic), ("December 2025", Some(Traffic { up: 4, down: 6 })));
         assert_eq!(rows[2].traffic, Some(Traffic { up: 100, down: 100 }));
         assert_eq!(rows[3].traffic, None);

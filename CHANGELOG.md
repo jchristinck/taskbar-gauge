@@ -6,6 +6,15 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Statistics window: days and months can be shown as a chart instead of a table, with small
+  buttons above them. The choice is saved.
+
+### Changed
+
+- The axis of the speed chart fits the highest value more closely.
+
 ## [0.4.1] - 2026-12-29
 
 ### Fixed

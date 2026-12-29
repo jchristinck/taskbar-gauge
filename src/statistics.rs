@@ -1,5 +1,5 @@
-//! Statistics window: traffic per day and month as tables with bars, below them the speed
-//! of the last five minutes.
+//! Statistics window: traffic per day and month as tables with bars or as charts, below
+//! them the speed of the last five minutes.
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
@@ -12,7 +12,7 @@ use windows::core::{BOOL, Error, PCWSTR, Result, w};
 use crate::chart::{self, SAMPLES, Samples};
 use crate::history::{self, Comparison, Row, Traffic};
 use crate::store::Store;
-use crate::widget::{SpeedUnit, size, uses_light_theme};
+use crate::widget::{MB, SpeedUnit, size, uses_light_theme};
 use crate::{App, with_app};
 
 const CLASS: PCWSTR = w!("TaskbarGaugeStatistics");
@@ -34,6 +34,11 @@ const HEAD_HEIGHT: i32 = 60; // title and column headers
 const WIDTH: i32 = 2 * MARGIN + 2 * PANEL_WIDTH + PANEL_GAP;
 const MONTHS_LEFT: i32 = MARGIN + PANEL_WIDTH + PANEL_GAP;
 const ROWS_TOP: i32 = MARGIN + HEAD_HEIGHT;
+const BUTTON_TOP: i32 = MARGIN - 3; // "Table" and "Chart" next to the title
+const BUTTON_WIDTH: i32 = 50;
+const BUTTON_HEIGHT: i32 = 20;
+const PLOT_TOP: i32 = ROWS_TOP + ROW_HEIGHT + 12; // below the values of one period
+const PLOT_WIDTH: i32 = 406; // the rest of the panel is for the axis labels
 const SUMMARY_GAP: i32 = 6; // between the rows and their total
 const LAST_ROW: i32 = DAYS as i32 + 1; // after the days: total and average
 const SPEED_TOP: i32 = ROWS_TOP + (LAST_ROW + 1) * ROW_HEIGHT + SUMMARY_GAP + 14;
@@ -205,12 +210,20 @@ extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lpara
                 let _ = InvalidateRect(Some(window), None, false);
             }
             WM_LBUTTONDOWN => {
-                if let Some(month) = month_under_mouse(window) {
+                if let Some((panel, chart)) = button_at(mouse(window)) {
+                    with_app(|app| {
+                        app.store.charts[panel] = chart;
+                        app.store.save();
+                    });
+                    let _ = InvalidateRect(Some(window), None, false);
+                } else if let Some(month) = month_under_mouse(window) {
                     with_view(|view, store| view.jump_to_month(store, month));
                     let _ = InvalidateRect(Some(window), None, false);
                 }
             }
-            WM_SETCURSOR if lparam.0 as u32 & 0xFFFF == HTCLIENT && month_under_mouse(window).is_some() => {
+            WM_SETCURSOR if lparam.0 as u32 & 0xFFFF == HTCLIENT
+                && (button_at(mouse(window)).is_some() || month_under_mouse(window).is_some()) =>
+            {
                 if let Ok(hand) = LoadCursorW(None, IDC_HAND) {
                     SetCursor(Some(hand));
                 }
@@ -251,9 +264,9 @@ fn mouse(window: HWND) -> (i32, i32) {
 
 /// The month under the mouse, counted back from the current one, if it has records.
 fn month_under_mouse(window: HWND) -> Option<i64> {
-    let row = month_row_at(mouse(window))?;
+    let mouse = mouse(window);
     with_view(|view, store| {
-        let month = view.months_back + row;
+        let month = view.months_back + row_at(MONTHS_LEFT, MONTHS as i32, store.charts[1], mouse)? as i64;
         store.last_months(month, 1)[0].traffic.map(|_| month)
     })
     .flatten()
@@ -265,9 +278,40 @@ fn second_at((x, y): (i32, i32)) -> Option<usize> {
     inside.then(|| ((MARGIN + CHART_WIDTH - 1 - x) / SAMPLE_WIDTH) as usize)
 }
 
-fn month_row_at((x, y): (i32, i32)) -> Option<i64> {
-    let row = i64::from((y - ROWS_TOP).div_euclid(ROW_HEIGHT));
-    ((MONTHS_LEFT..MONTHS_LEFT + PANEL_WIDTH).contains(&x) && (0..MONTHS).contains(&row)).then_some(row)
+/// The row or chart column under the mouse in the panel that starts at `left`, 0 is the newest.
+fn row_at(left: i32, count: i32, chart: bool, (x, y): (i32, i32)) -> Option<usize> {
+    let index = if chart {
+        let (first, width) = plot_columns(left, count);
+        let inside = (PLOT_TOP..plot_bottom(count) + ROW_HEIGHT).contains(&y);
+        inside.then(|| count - 1 - (x - first).div_euclid(width))?
+    } else {
+        (left..left + PANEL_WIDTH).contains(&x).then(|| (y - ROWS_TOP).div_euclid(ROW_HEIGHT))?
+    };
+    (0..count).contains(&index).then_some(index as usize)
+}
+
+/// Left edge of the oldest chart column and the width of each column including the space around it
+fn plot_columns(left: i32, count: i32) -> (i32, i32) {
+    let width = PLOT_WIDTH / count;
+    (left + (PLOT_WIDTH - count * width) / 2, width)
+}
+
+/// The chart and the labels below it take up the same space as the rows of the table.
+fn plot_bottom(count: i32) -> i32 {
+    ROWS_TOP + (count - 1) * ROW_HEIGHT
+}
+
+/// Left edge of the button "Table" (0) or "Chart" (1) of a panel
+fn button_left(left: i32, index: i32) -> i32 {
+    left + PANEL_WIDTH - (2 - index) * BUTTON_WIDTH
+}
+
+/// The panel (0: days, 1: months) of the button under the mouse and whether it stands for the chart
+fn button_at((x, y): (i32, i32)) -> Option<(usize, bool)> {
+    let panel = usize::from(x >= MONTHS_LEFT);
+    let index = (x - button_left([MARGIN, MONTHS_LEFT][panel], 0)).div_euclid(BUTTON_WIDTH);
+    let inside = (BUTTON_TOP..BUTTON_TOP + BUTTON_HEIGHT).contains(&y) && (0..2).contains(&index);
+    inside.then_some((panel, index == 1))
 }
 
 /// Heading of a table: its name, or the visible period when scrolled back.
@@ -324,8 +368,14 @@ unsafe fn draw_buffered(window: HWND, screen: HDC, [days, months]: &[Table; 2], 
         let brush = CreateSolidBrush(colorref(colors.background));
         FillRect(dc, &area, brush);
         let _ = DeleteObject(brush.into());
-        canvas.panel(MARGIN, days);
-        canvas.panel(MONTHS_LEFT, months);
+        for (left, table, chart) in [(MARGIN, days, app.store.charts[0]), (MONTHS_LEFT, months, app.store.charts[1])] {
+            canvas.panel(left, table, chart);
+            if chart {
+                canvas.columns(left, &table.rows, row_at(left, table.rows.len() as i32, true, mouse(window)));
+            } else {
+                canvas.rows(left, &table.rows);
+            }
+        }
         if let Some(comparison) = app.store.month_comparison() {
             canvas.comparison(&comparison);
         }
@@ -362,13 +412,24 @@ struct Canvas {
 }
 
 impl Canvas {
-    unsafe fn panel(&self, x: i32, table: &Table) {
+    /// Everything that the table and the chart have in common
+    unsafe fn panel(&self, x: i32, table: &Table, chart: bool) {
         let (colors, rows) = (self.colors, &table.rows);
         let column = |index| value_column(x, index);
         unsafe {
             SelectObject(self.dc, self.title.into());
             self.write(x, MARGIN - 4, PANEL_WIDTH, &table.title, colors.text, DT_LEFT);
             SelectObject(self.dc, self.text.into());
+            self.fill(button_left(x, 0) - 1, BUTTON_TOP - 1, 2 * BUTTON_WIDTH + 2, BUTTON_HEIGHT + 2, colors.line);
+            for (index, name) in ["Table", "Chart"].into_iter().enumerate() {
+                let left = button_left(x, index as i32);
+                let active = chart == (index == 1);
+                if !active {
+                    self.fill(left, BUTTON_TOP, BUTTON_WIDTH, BUTTON_HEIGHT, colors.background);
+                }
+                let color = if active { colors.text } else { colors.muted };
+                self.write(left, BUTTON_TOP - 1, BUTTON_WIDTH, name, color, DT_CENTER);
+            }
 
             // The column headers double as the legend of the bars.
             let head = MARGIN + 28;
@@ -379,12 +440,25 @@ impl Canvas {
             self.fill(column(2) - 57, head + 8, 8, 8, colors.up);
             self.fill(x, ROWS_TOP - 4, PANEL_WIDTH, 1, colors.line);
 
-            let largest = rows.iter().filter_map(|row| row.traffic).map(|traffic| traffic.total()).max().unwrap_or(0);
-            for (index, row) in rows.iter().enumerate() {
-                let y = ROWS_TOP + index as i32 * ROW_HEIGHT;
+            let end = ROWS_TOP + rows.len() as i32 * ROW_HEIGHT + SUMMARY_GAP;
+            self.fill(x, end - SUMMARY_GAP / 2, PANEL_WIDTH, 1, colors.line);
+            for (index, (label, traffic)) in [("Total", history::total(rows)), (table.average_label, table.average)].into_iter().enumerate() {
+                let y = end + index as i32 * ROW_HEIGHT;
+                self.write(x, y, LABEL_WIDTH + BAR_WIDTH, label, colors.muted, DT_LEFT);
+                self.values(x, y, traffic);
+            }
+        }
+    }
+
+    unsafe fn rows(&self, x: i32, rows: &[Row]) {
+        let colors = self.colors;
+        let largest = largest(rows);
+        for (index, row) in rows.iter().enumerate() {
+            let y = ROWS_TOP + index as i32 * ROW_HEIGHT;
+            unsafe {
                 self.write(x, y, LABEL_WIDTH, &row.label, colors.text, DT_LEFT);
                 let Some(traffic) = row.traffic else {
-                    self.write(column(2), y, VALUE_WIDTH, "–", colors.muted, DT_RIGHT);
+                    self.write(value_column(x, 2), y, VALUE_WIDTH, "–", colors.muted, DT_RIGHT);
                     continue;
                 };
                 let (down, up) = bar(traffic.down, traffic.up, largest);
@@ -394,13 +468,52 @@ impl Canvas {
                 self.fill(x + LABEL_WIDTH + down + gap, top, up, BAR_HEIGHT, colors.up);
                 self.values(x, y, Some(traffic));
             }
+        }
+    }
 
-            let end = ROWS_TOP + rows.len() as i32 * ROW_HEIGHT + SUMMARY_GAP;
-            self.fill(x, end - SUMMARY_GAP / 2, PANEL_WIDTH, 1, colors.line);
-            for (index, (label, traffic)) in [("Total", history::total(rows)), (table.average_label, table.average)].into_iter().enumerate() {
-                let y = end + index as i32 * ROW_HEIGHT;
-                self.write(x, y, LABEL_WIDTH + BAR_WIDTH, label, colors.muted, DT_LEFT);
-                self.values(x, y, traffic);
+    /// The same as a chart with the newest period on the right. Above it are the values of the
+    /// period under the mouse, otherwise of the newest one.
+    unsafe fn columns(&self, x: i32, rows: &[Row], hovered: Option<usize>) {
+        let colors = self.colors;
+        let count = rows.len() as i32;
+        let ((first, width), bottom) = (plot_columns(x, count), plot_bottom(count));
+        let height = bottom - PLOT_TOP;
+        let (unit, bytes) = if largest(rows) as f64 >= 1024.0 * MB { ("GB", 1024.0 * MB) } else { ("MB", MB) };
+        let axis_max = chart::round_up(largest(rows) as f64 / bytes);
+        unsafe {
+            let shown = &rows[hovered.unwrap_or(0)];
+            self.write(x, ROWS_TOP, LABEL_WIDTH + BAR_WIDTH, &shown.label, colors.text, DT_LEFT);
+            self.values(x, ROWS_TOP, shown.traffic);
+
+            for (share, value) in [(0, axis_max), (1, axis_max / 2.0), (2, 0.0)] {
+                let y = PLOT_TOP + share * height / 2;
+                self.fill(x, y, PLOT_WIDTH, 1, colors.line);
+                let label = chart::axis_label(value, unit);
+                self.write(x + PLOT_WIDTH + 8, y - ROW_HEIGHT / 2, PANEL_WIDTH - PLOT_WIDTH - 8, &label, colors.muted, DT_LEFT);
+            }
+            for (index, row) in rows.iter().enumerate() {
+                let left = first + (count - 1 - index as i32) * width;
+                let color = if hovered == Some(index) { colors.text } else { colors.muted };
+                self.write(left, bottom, width, &row.short, color, DT_CENTER);
+                let Some(traffic) = row.traffic else {
+                    self.write(left, bottom - ROW_HEIGHT, width, "–", colors.muted, DT_CENTER);
+                    continue;
+                };
+                if hovered == Some(index) {
+                    self.fill(left, PLOT_TOP, width, height, colors.line);
+                }
+                let pixels = |value: u64| match value {
+                    0 => 0,
+                    _ => chart::height(value as f64 / bytes, axis_max, height).max(1),
+                };
+                let (down, up) = (pixels(traffic.down), pixels(traffic.up));
+                let gap = if down > 0 && up > 0 { 2 } else { 0 };
+                if down > 0 {
+                    self.fill(left + 5, bottom - down, width - 10, down, colors.down);
+                }
+                if up > 0 {
+                    self.fill(left + 5, bottom - down - gap - up, width - 10, up, colors.up);
+                }
             }
         }
     }
@@ -446,7 +559,7 @@ impl Canvas {
             for (share, value) in [(0, axis_max), (1, axis_max / 2.0), (2, 0.0)] {
                 let y = CHART_TOP + share * CHART_HEIGHT / 2;
                 self.fill(MARGIN, y, CHART_WIDTH, 1, colors.line);
-                let label = if share == 2 { "0".to_string() } else { format!("{} {}", (value * 100.0).round() / 100.0, unit.name()) };
+                let label = chart::axis_label(value, unit.name());
                 self.write(right + 8, y - ROW_HEIGHT / 2, WIDTH - MARGIN - right - 8, &label, colors.muted, DT_LEFT);
             }
             for (index, sample) in samples.iter().enumerate() {
@@ -502,6 +615,11 @@ impl Canvas {
 /// Left edge of a column with numbers in the table that starts at `x`
 fn value_column(x: i32, index: i32) -> i32 {
     x + LABEL_WIDTH + BAR_WIDTH + index * VALUE_WIDTH
+}
+
+/// Total of the period with the most traffic
+fn largest(rows: &[Row]) -> u64 {
+    rows.iter().filter_map(|row| row.traffic).map(|traffic| traffic.total()).max().unwrap_or(0)
 }
 
 /// Lengths of the bar segments. The largest value fills the column except for a margin before the numbers.
@@ -560,11 +678,37 @@ mod tests {
 
     #[test]
     fn clicks_hit_the_right_month() {
-        assert_eq!(month_row_at((MONTHS_LEFT, ROWS_TOP)), Some(0));
-        assert_eq!(month_row_at((MONTHS_LEFT + 5, ROWS_TOP + 3 * ROW_HEIGHT - 1)), Some(2));
-        assert_eq!(month_row_at((MONTHS_LEFT, ROWS_TOP - 1)), None);
-        assert_eq!(month_row_at((MONTHS_LEFT, ROWS_TOP + 12 * ROW_HEIGHT)), None);
-        assert_eq!(month_row_at((MARGIN, ROWS_TOP)), None);
+        let row_at = |x, y| row_at(MONTHS_LEFT, 12, false, (x, y));
+        assert_eq!(row_at(MONTHS_LEFT, ROWS_TOP), Some(0));
+        assert_eq!(row_at(MONTHS_LEFT + 5, ROWS_TOP + 3 * ROW_HEIGHT - 1), Some(2));
+        assert_eq!(row_at(MONTHS_LEFT, ROWS_TOP - 1), None);
+        assert_eq!(row_at(MONTHS_LEFT, ROWS_TOP + 12 * ROW_HEIGHT), None);
+        assert_eq!(row_at(MARGIN, ROWS_TOP), None);
+    }
+
+    #[test]
+    fn clicks_hit_the_right_chart_column() {
+        for (left, count) in [(MARGIN, DAYS as i32), (MONTHS_LEFT, MONTHS as i32)] {
+            let (first, width) = plot_columns(left, count);
+            let row_at = |x, y| row_at(left, count, true, (x, y));
+            assert_eq!(row_at(first, PLOT_TOP), Some(count as usize - 1)); // the oldest
+            assert_eq!(row_at(first + count * width - 1, plot_bottom(count)), Some(0));
+            assert_eq!(row_at(first - 1, PLOT_TOP), None);
+            assert_eq!(row_at(first + count * width, PLOT_TOP), None);
+            assert_eq!(row_at(first, PLOT_TOP - 1), None);
+            assert!(first + count * width <= left + PLOT_WIDTH);
+        }
+    }
+
+    #[test]
+    fn buttons_switch_their_own_panel() {
+        for (panel, left) in [MARGIN, MONTHS_LEFT].into_iter().enumerate() {
+            assert_eq!(button_at((button_left(left, 0), BUTTON_TOP)), Some((panel, false)));
+            assert_eq!(button_at((button_left(left, 1), BUTTON_TOP)), Some((panel, true)));
+            assert_eq!(button_at((left + PANEL_WIDTH, BUTTON_TOP)), None);
+            assert_eq!(button_at((left, BUTTON_TOP)), None);
+        }
+        assert_eq!(button_at((button_left(MARGIN, 0), BUTTON_TOP - 1)), None);
     }
 
     #[test]
