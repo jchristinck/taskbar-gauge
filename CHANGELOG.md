@@ -6,6 +6,8 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-29
+
 ### Changed
 
 - The display appears right after the start. The bars for GPUs and disks follow about a
